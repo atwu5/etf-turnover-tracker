@@ -207,6 +207,18 @@ describe('验收：调低阈值立即重查，调高不撤回', () => {
 });
 
 describe('验收：非今日快照与乱序数据', () => {
+  it('陈旧快照（当日累计倒退）不拉低基准，估算不虚高', () => {
+    const e = newEngine();
+    e.ingestSnapshot(ETF.id, snap('10:23:58', 5e9), T(`${DAY}T10:23:58+08:00`));
+    // 分钟切换后首个快照返回陈旧缓存值（偏小 2 亿）
+    const stale = e.ingestSnapshot(ETF.id, snap('10:24:10', 4.8e9), T(`${DAY}T10:24:10+08:00`));
+    expect(stale).toHaveLength(0);
+    // 下一样本回归真实值：估算只计真实增量，不把基准缺口算进去
+    const hits = e.ingestSnapshot(ETF.id, snap('10:24:30', 5e9 + 3e8), T(`${DAY}T10:24:30+08:00`));
+    expect(hits).toHaveLength(1);
+    expect(hits[0].fen).toBe(3e8 * 100); // 恰为真实增量，而非 5 亿
+  });
+
   it('昨日快照不参与今日判断', () => {
     const e = newEngine();
     const old = { ...snap('10:24:30', 5e9 + 3e8), timeStr: '2026121510243000' };

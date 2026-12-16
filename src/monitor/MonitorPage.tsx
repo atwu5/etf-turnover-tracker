@@ -586,7 +586,7 @@ export default function MonitorPage() {
       </div>
 
       {/* 主区：左侧统计+排行，右侧预警设置/记录上下并排（对齐参考稿布局） */}
-      <div className="mt-3 grid items-start gap-3 xl:grid-cols-[minmax(0,1fr)_330px]">
+      <div className="mt-3 grid gap-3 xl:grid-cols-[minmax(0,1fr)_330px]">
       <section className="overflow-hidden rounded-2xl border border-gold-hair/60 bg-ivory-card shadow-card">
       {/* 全局统计 */}
       <div className="grid grid-cols-2 gap-px border-b border-gold-hair/60 bg-gold-hair/60 md:grid-cols-4">
@@ -711,8 +711,8 @@ export default function MonitorPage() {
         </footer>
       </section>
 
-      {/* 右侧：预警设置 + 预警记录（上下并排） */}
-      <div className="space-y-3">
+      {/* 右侧：预警设置 + 预警记录（上下并排，记录栏自动撑满与左侧排行对齐） */}
+      <div className="flex flex-col gap-3">
         <aside className="rounded-2xl border border-gold-hair/60 bg-ivory-card p-4 shadow-card">
           <h2 className="font-serif text-[16px] font-bold text-ink">预警设置</h2>
           <p className="mt-1 text-xs text-ink-muted">单个标的本分钟成交额严格大于阈值时提醒（等于不提醒）</p>
@@ -739,12 +739,12 @@ export default function MonitorPage() {
           </small>
         </aside>
 
-        <aside className="rounded-2xl border border-gold-hair/60 bg-ivory-card p-4 shadow-card">
+        <aside className="flex min-h-0 flex-1 flex-col rounded-2xl border border-gold-hair/60 bg-ivory-card p-4 shadow-card">
           <div className="flex items-center justify-between">
             <h2 className="font-serif text-[16px] font-bold text-ink">预警记录</h2>
             <button onClick={clearAlerts} className="text-xs text-ink-muted hover:text-up">清空</button>
           </div>
-          <div className="mt-2 max-h-[420px] overflow-y-auto">
+          <div className="num mt-2 min-h-0 flex-1 overflow-y-auto max-h-[420px] xl:max-h-none">
             {engine.allAlerts.length === 0 && <p className="py-6 text-center text-sm text-ink-muted">暂无预警。阈值以上首次出现时这里会出现记录。</p>}
             {engine.allAlerts.map((a) => (
               <article key={a.key} className="border-b border-[#f0e9dc] py-2.5">

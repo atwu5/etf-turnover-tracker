@@ -292,8 +292,11 @@ export class MonitorEngine {
     const minute = minuteStartFromTimeStr(snap.timeStr);
     const prevMinute = rt.lastMinute;
     const prevCum = rt.lastCumFen;
-
-    rt.lastCumFen = cumFen;
+    // 单调守卫：当日累计只增不减；快照乱序/陈旧缓存返回更小值时保留较大基准，
+    // 避免基准偏低导致下一分钟盘中估算虚高（实盘 12-16 14:33-14:35 曾出现）
+    if (prevCum === null || cumFen >= prevCum) {
+      rt.lastCumFen = cumFen;
+    }
     rt.lastMinute = minute;
     if (!minute) return [];
 
@@ -364,7 +367,7 @@ export class MonitorEngine {
         const confirmed = rt.bars.get(b.minute)!;
         if (confirmed < intraday.fen * 0.95 || (confirmed <= this.thresholdFen && intraday.fen > this.thresholdFen)) {
           intraday.correctedFen = confirmed;
-          intraday.correctedNote = `源修正：确认值 ${confirmed} 分${confirmed <= this.thresholdFen ? '（未达阈值，原始记录保留）' : ''}`;
+          intraday.correctedNote = `源修正：收盘确认 ${fenToYi(confirmed).toFixed(2)} 亿${confirmed <= this.thresholdFen ? '（未达阈值，原始记录保留）' : '（原记录保留，按确认值修正）'}`;
         }
       }
 
