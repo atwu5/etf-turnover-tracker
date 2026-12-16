@@ -73,6 +73,16 @@ export function FilterBar({
         />
         自动刷新{auto && live && <span className="text-xs text-ink-muted">（每 20 秒）</span>}
       </label>
+      <button
+        onClick={() => window.open(location.href.split('#')[0] + '#/monitor', '_blank')}
+        className="ml-auto inline-flex h-8 items-center gap-1.5 rounded-md border border-gold bg-gold-soft px-3 text-[13px] font-medium text-gold-deep transition hover:border-gold-deep"
+        title="打开分钟成交额监控台（新窗口）"
+      >
+        <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+          <path d="M3 12h4l2-6 4 12 2-6h6" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+        监控台
+      </button>
     </div>
   );
 }

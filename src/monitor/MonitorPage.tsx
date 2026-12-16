@@ -1,0 +1,770 @@
+/**
+ * 指数与 ETF 分钟监控台（#/monitor，新窗口打开）。
+ *
+ * 数据路径（全部免费公开源，无模拟数据）：
+ * - 盘中估算：腾讯 qt.gtimg.cn 批量快照的当日累计成交额做差（基准 = 上一分钟末观测值，分钟连续才判断）。
+ * - 收盘确认：新浪 1 分钟 K 线最终值，修正估算、补发漏报（分钟结束 90 秒内响铃，之后仅记录）。
+ *
+ * 已知边界（如实展示，不伪造实时）：
+ * - 纯前端静态部署：监控仅在本页打开时运行，关闭页面即停止，无后台通道。
+ * - 盘中估算含轮询间隙误差（默认 5 秒），最终以分钟收盘确认值为准。
+ * - 法定节假日无法离线判定，以行情源日期是否为今日为准。
+ */
+
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import {
+  MonitorEngine, fenToYi, yiToFen, shanghaiClock, phaseOf,
+  prevTradingMinute, type AlertRecord, type Instrument, type Phase,
+} from './domain';
+import { fetchMinuteBars, fetchMonitorSnapshots, type MonitorSnapshot } from './data';
+import { SEARCH_CANDIDATES, SEED_INSTRUMENTS, TOP_INDICES, customInstrument } from './presets';
+import {
+  DEFAULT_SETTINGS, dedupeWatch, isSeeded, loadAlerts, loadBaselineState, loadDedupKeys,
+  loadSettings, loadWatch, markSeeded, saveAlerts, saveBaselineState, saveDedupKeys,
+  saveSettings, saveWatch, type MonitorSettings,
+} from './store';
+
+const PHASE_LABEL: Record<Phase, string> = {
+  pre: '未开盘', am: '交易中', lunch: '午间休市', pm: '交易中', closed: '已收盘',
+};
+
+function fmtYi(fen: number | null | undefined, digits = 2): string {
+  if (fen === null || fen === undefined) return '—';
+  return fenToYi(fen).toFixed(digits);
+}
+
+function fmtClockTime(t: string | null): string {
+  return t ? `${t.slice(8, 10)}:${t.slice(10, 12)}:${t.slice(12, 14)}` : '—';
+}
+
+export default function MonitorPage() {
+  const [, force] = useReducer((x: number) => x + 1, 0);
+
+  /* ---------- 初始化（localStorage 同步读取） ---------- */
+  const init = useMemo(() => {
+    const loaded = loadWatch();
+    let instruments = loaded.instruments;
+    let seeded = loaded.seeded;
+    if (!seeded && !isSeeded()) {
+      instruments = SEED_INSTRUMENTS;
+      markSeeded();
+      saveWatch(instruments);
+      seeded = true;
+    }
+    const engine = new MonitorEngine([...instruments, ...TOP_INDICES]);
+    engine.restore(loadDedupKeys(), loadAlerts());
+    engine.restoreBaseline(loadBaselineState());
+    const settings = loadSettings();
+    engine.thresholdFen = yiToFen(settings.thresholdYi);
+    engine.expectedIntervalSec = settings.intervalSec;
+    return { instruments, engine, settings };
+  }, []);
+
+  const engineRef = useRef(init.engine);
+  const engine = engineRef.current;
+  // 调试探针（控制台可用 __monEngine 检查运行时状态）
+  (window as unknown as Record<string, unknown>).__monEngine = engine;
+
+  const [watch, setWatchState] = useState<Instrument[]>(init.instruments);
+  (window as unknown as Record<string, unknown>).__monWatch = watch;
+  const [settings, setSettingsState] = useState<MonitorSettings>(init.settings);
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+
+  const [connection, setConnection] = useState<'connecting' | 'ok' | 'error'>('connecting');
+  const [lastOkAt, setLastOkAt] = useState<Date | null>(null);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [toast, setToast] = useState<{ title: string; body: string; at: number } | null>(null);
+  const [addOpen, setAddOpen] = useState(false);
+  const [onlyOver, setOnlyOver] = useState(false);
+  const [query, setQuery] = useState('');
+  const [thresholdInput, setThresholdInput] = useState(String(settings.thresholdYi));
+  const [thresholdMsg, setThresholdMsg] = useState('');
+  const [intervalMsg, setIntervalMsg] = useState('');
+  const [notifState, setNotifState] = useState<string>(
+    typeof Notification !== 'undefined' && Notification.permission === 'granted' ? '已授权' : '未开启',
+  );
+
+  const dueRef = useRef(0);
+  const barsAtRef = useRef(0);
+  const fetchingRef = useRef(false);
+  const audioRef = useRef<AudioContext | null>(null);
+  const toastTimer = useRef<number | undefined>(undefined);
+  const notifOnRef = useRef(false);
+
+  const setWatch = useCallback((list: Instrument[]) => {
+    const next = dedupeWatch(list);
+    setWatchState(next);
+    saveWatch(next);
+    engineRef.current.setInstruments([...next, ...TOP_INDICES]);
+  }, []);
+
+  const updateSettings = useCallback((patch: Partial<MonitorSettings>) => {
+    setSettingsState((prev) => {
+      const next = { ...prev, ...patch };
+      saveSettings(next);
+      const eng = engineRef.current;
+      eng.thresholdFen = yiToFen(next.thresholdYi);
+      eng.expectedIntervalSec = next.intervalSec;
+      return next;
+    });
+  }, []);
+
+  /* ---------- 声音与通知 ---------- */
+  const activateAudio = useCallback(() => {
+    try {
+      if (!audioRef.current) audioRef.current = new AudioContext();
+      void audioRef.current.resume();
+    } catch { /* 不支持时静默 */ }
+  }, []);
+
+  const beep = useCallback(() => {
+    const ctx = audioRef.current;
+    if (!ctx) return;
+    for (const i of [0, 1]) {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      const t = ctx.currentTime + i * 0.19;
+      o.frequency.value = i ? 988 : 740;
+      g.gain.setValueAtTime(0.12, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.45);
+      o.connect(g).connect(ctx.destination);
+      o.start(t);
+      o.stop(t + 0.46);
+    }
+  }, []);
+
+  const showToast = useCallback((title: string, body: string) => {
+    setToast({ title, body, at: Date.now() });
+    window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(null), 9000);
+  }, []);
+
+  const notifyAlerts = useCallback((fresh: AlertRecord[]) => {
+    const list = fresh.filter((a) => a.type !== 'late');
+    if (list.length === 0) return;
+    const clock = shanghaiClock(new Date());
+    const title = `成交额预警 · ${list.length} 个标的超阈值`;
+    const body =
+      `${clock.date.slice(4, 6)}-${clock.date.slice(6, 8)} 阈值 ${fenToYi(engineRef.current.thresholdFen).toFixed(2)} 亿\n` +
+      list.slice(0, 3).map((a) => `${a.name} ${a.code} · ${fmtYi(a.fen)} 亿 · ${a.minute}`).join('\n') +
+      (list.length > 3 ? `\n其余 ${list.length - 3} 只见预警记录` : '');
+    showToast(title, body);
+    if (settingsRef.current.sound) beep();
+    if (notifOnRef.current && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      try {
+        const n = new Notification(title, { body, silent: true, tag: 'mon-alert' });
+        n.onclick = () => window.focus();
+      } catch { /* 权限或环境不支持，页内提醒继续 */ }
+    }
+  }, [beep, showToast]);
+
+  /* ---------- 持久化预警 ---------- */
+  const persistAlerts = useCallback(() => {
+    const eng = engineRef.current;
+    saveAlerts(eng.allAlerts);
+    saveDedupKeys([...eng.knownKeys]);
+  }, []);
+
+  /* ---------- 数据循环 ---------- */
+  const refresh = useCallback(async (manual: boolean) => {
+    const eng = engineRef.current;
+    if (fetchingRef.current) {
+      if (manual) showToast('正在刷新', '上一轮请求尚未结束，已合并本次请求（限流保护）。');
+      return;
+    }
+    fetchingRef.current = true;
+    try {
+      const now = new Date();
+      
+      const allInst = [...watch, ...TOP_INDICES];
+      const tcodes = [...new Set(allInst.map((i) => i.tcode))];
+      const snaps = await fetchMonitorSnapshots(tcodes);
+      const fresh: AlertRecord[] = [];
+      for (const inst of allInst) {
+        const s: MonitorSnapshot | undefined = snaps[inst.tcode];
+        if (s) fresh.push(...eng.ingestSnapshot(inst.id, s, now));
+      }
+
+      // 分钟线：每 60 秒拉一轮（收盘确认 + 图表 + 断档回补），与快照互相独立
+      if (now.getTime() - barsAtRef.current >= 60_000) {
+        barsAtRef.current = now.getTime();
+        const pool = [...allInst];
+        const CONCURRENCY = 5;
+        let cursor = 0;
+        const workers = Array.from({ length: Math.min(CONCURRENCY, pool.length) }, async () => {
+          while (cursor < pool.length) {
+            const inst = pool[cursor++];
+            try {
+              const bars = await fetchMinuteBars(inst.tcode);
+              fresh.push(...eng.ingestBars(inst.id, bars, new Date()));
+            } catch { /* 单只失败不影响其余，下一轮重试 */ }
+          }
+        });
+        await Promise.all(workers);
+      }
+
+      if (fresh.length > 0) {
+        notifyAlerts(fresh);
+        persistAlerts();
+      }
+      setConnection('ok');
+      setLastOkAt(new Date());
+      setErrorMsg('');
+    } catch (e) {
+      setConnection('error');
+      setErrorMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      dueRef.current = Date.now() + settingsRef.current.intervalSec * 1000;
+      fetchingRef.current = false;
+      force();
+    }
+  }, [watch, notifyAlerts, persistAlerts, showToast]);
+
+  /* 定时器：快照轮询 + 状态刷新 */
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const now = new Date();
+      engineRef.current.markStale(now);
+      if (settingsRef.current.auto && Date.now() >= dueRef.current) void refresh(false);
+      force();
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [refresh]);
+
+  useEffect(() => {
+    void refresh(false);
+    // 每 30 秒持久化分钟基准（断线/重启恢复）
+    const timer = window.setInterval(() => saveBaselineState(engineRef.current.exportBaseline()), 30_000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /* 刷新不改变焦点/滚动：不重置任何输入状态 */
+
+  /* ---------- 阈值 ---------- */
+  const applyThreshold = (e: React.FormEvent) => {
+    e.preventDefault();
+    activateAudio();
+    const v = Number(thresholdInput);
+    if (!isFinite(v) || v < 0.01 || v > 9999 || !/^\d*\.?\d*$/.test(thresholdInput.trim())) {
+      setThresholdMsg('请输入 0.01–9999 之间的数值（亿元）');
+      return;
+    }
+    const prev = settings.thresholdYi;
+    updateSettings({ thresholdYi: v });
+    setThresholdMsg(v < prev ? '阈值已调低，正在重查当前分钟…' : '阈值已保存');
+    window.setTimeout(() => setThresholdMsg(''), 3000);
+    if (v < prev) {
+      const fresh = engineRef.current.recheck(new Date());
+      if (fresh.length > 0) {
+        notifyAlerts(fresh);
+        persistAlerts();
+      }
+    }
+  };
+
+  const applyInterval = (raw: string) => {
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < 1 || n > 60) {
+      setIntervalMsg('仅允许 1–60 的整数秒');
+      updateSettings({ intervalSec: DEFAULT_SETTINGS.intervalSec });
+      return;
+    }
+    setIntervalMsg('');
+    updateSettings({ intervalSec: n });
+    dueRef.current = Date.now() + n * 1000;
+  };
+
+  /* ---------- 添加 / 移除 ---------- */
+  const [addQuery, setAddQuery] = useState('');
+  const [addMsg, setAddMsg] = useState('');
+  const [customCode, setCustomCode] = useState('');
+  const [customName, setCustomName] = useState('');
+  const [customKind, setCustomKind] = useState<'ETF' | '指数'>('ETF');
+
+  const candidates = useMemo(() => {
+    const q = addQuery.trim().toLowerCase();
+    return SEARCH_CANDIDATES.filter(
+      (c) => !q || c.code.includes(q) || c.name.toLowerCase().includes(q),
+    );
+  }, [addQuery]);
+
+  const addInstrument = (inst: Instrument) => {
+    if (watch.some((w) => w.id === inst.id)) {
+      setAddMsg(`「${inst.name} ${inst.code}」已在监控列表`);
+      return;
+    }
+    setWatch([...watch, inst]);
+    setAddMsg('');
+    setAddQuery(inst.code);
+    showToast('已加入监控', `${inst.name} ${inst.code}（${inst.market}·${inst.kind}）已加入监控列表。`);
+  };
+
+  const removeInstrument = (inst: Instrument) => {
+    if (!window.confirm(`移除「${inst.name} ${inst.code}」？\n历史预警记录会保留。`)) return;
+    setWatch(watch.filter((w) => w.id !== inst.id));
+  };
+
+  const addCustom = () => {
+    const inst = customInstrument(customCode, customName, customKind);
+    if (!inst) {
+      setAddMsg('请输入 6 位数字代码与名称（代码作为字符串保存，保留前导零）');
+      return;
+    }
+    addInstrument(inst);
+    setCustomCode('');
+    setCustomName('');
+  };
+
+  /* ---------- 通知按钮 ---------- */
+  const toggleNotification = async () => {
+    activateAudio();
+    if (notifOnRef.current) {
+      notifOnRef.current = false;
+      setNotifState('已关闭（页内提醒继续）');
+      return;
+    }
+    if (typeof Notification === 'undefined') {
+      setNotifState('当前环境不支持系统通知，页内提醒继续可用');
+      return;
+    }
+    let perm = Notification.permission;
+    if (perm !== 'granted') {
+      try {
+        perm = await Notification.requestPermission();
+      } catch { /* ignore */ }
+    }
+    if (perm === 'granted') {
+      notifOnRef.current = true;
+      setNotifState('已开启，可点击顶部「测试提醒」试听');
+    } else if (perm === 'denied') {
+      setNotifState('授权被拒绝。请在浏览器站点设置中允许通知后重试，页内提醒仍可用');
+    } else {
+      setNotifState('未获授权，页内提醒仍可用');
+    }
+  };
+
+  const testAlert = () => {
+    activateAudio();
+    const clock = shanghaiClock(new Date());
+    const body = `${clock.hhmm.slice(0, 2)}:${clock.hhmm.slice(2, 4)} 测试分钟成交 ${fmtYi(engine.thresholdFen + 3.6e9)} 亿，大于 ${fmtYi(engine.thresholdFen)} 亿` +
+      (notifOnRef.current ? '' : '\n当前仅页内提醒，请开启浏览器通知。');
+    showToast('测试预警 · 创业板ETF易方达 159915（不入正式记录）', body);
+    if (settings.sound) beep();
+  };
+
+  const clearAlerts = () => {
+    if (!window.confirm('清空预警记录？\n仅隐藏历史，去重凭据保留，同一分钟不会因清空而重复提醒。')) return;
+    engine.allAlerts = [];
+    saveAlerts([]);
+    force();
+  };
+
+  /* ---------- 派生视图 ---------- */
+  const clockNow = shanghaiClock(new Date());
+  const phase = phaseOf(clockNow);
+  const isTradeTime = phase === 'am' || phase === 'pm';
+  const { current: curMinute } = engine.minuteContext(clockNow);
+  const prevMinute = curMinute ? prevTradingMinute(curMinute) : null;
+
+  // 注意：引擎与 watch 为可变引用，此处不能 useMemo（依赖恒定会导致表格冻结）
+  const q = query.trim().toLowerCase();
+  const rows = (() => {
+    const list = watch.map((inst) => {
+      const rt = engine.runtime.get(inst.id);
+      const quote = rt?.quote ?? null;
+      const quoteToday = quote?.timeStr.slice(0, 8) === clockNow.date;
+      const est = quoteToday ? rt?.estFen ?? null : null;
+      const barKeys = rt ? [...rt.bars.keys()].sort() : [];
+      const chartBars = barKeys.slice(-15).map((m) => ({ minute: m, fen: rt!.bars.get(m)! }));
+      const prevKey = prevMinute && rt?.bars.has(prevMinute) ? prevMinute : barKeys.filter((k) => !curMinute || k < curMinute).at(-1);
+      const confirmedPrev = prevKey ? (rt!.bars.get(prevKey) ?? null) : null;
+      const hasData = est !== null || chartBars.length > 0;
+      let status: string;
+      if (rt?.stale && isTradeTime) status = '可能延迟';
+      else if (est !== null && est > engine.thresholdFen) status = '已超阈值';
+      else if (est !== null) status = '监控中';
+      else if (!curMinute && phase === 'lunch') status = '午间休市';
+      else if (quoteToday && rt?.baselineFen === null && isTradeTime) status = '数据不完整';
+      else if (!quoteToday && quote) status = '今日无数据';
+      else if (!quote) status = '无数据';
+      else status = curMinute ? '等待分钟结束' : '已收盘';
+      return { inst, quote, quoteToday, est, confirmedPrev: confirmedPrev ?? null, chartBars, hasData, status };
+    });
+    const filtered = list.filter((r) => {
+      if (onlyOver && !(r.est !== null && r.est > engine.thresholdFen)) return false;
+      if (!q) return true;
+      return r.inst.code.includes(q) || r.inst.name.toLowerCase().includes(q);
+    });
+    return filtered.sort((a, b) => {
+      const av = a.est ?? -1;
+      const bv = b.est ?? -1;
+      if (av !== bv) return bv - av;
+      return a.inst.id < b.inst.id ? -1 : 1;
+    });
+  })();
+
+  const validCount = rows.filter((r) => r.quoteToday).length;
+  const overCount = rows.filter((r) => r.est !== null && r.est > engine.thresholdFen).length;
+  const maxYi = rows.reduce<number | null>((m, r) => (r.est !== null && (m === null || r.est > m) ? r.est : m), null);
+  let best = '';
+  for (const rt of engine.runtime.values()) {
+    if (rt.quote && rt.quote.timeStr > best) best = rt.quote.timeStr;
+  }
+  const sourceTime = best ? `${best.slice(4, 6)}-${best.slice(6, 8)} ${best.slice(8, 10)}:${best.slice(10, 12)}:${best.slice(12, 14)}` : '—';
+
+  const countdown = settings.auto ? Math.max(0, Math.ceil((dueRef.current - Date.now()) / 1000)) : 0;
+  const dataStatus =
+    connection === 'connecting' ? '连接中…'
+    : connection === 'error' ? '接口失败'
+    : engine.runtime.size > 0 && [...engine.runtime.values()].some((rt) => rt.stale) && isTradeTime ? '可能延迟'
+    : '正常';
+  const actualInterval = `${settings.intervalSec} 秒（快照）· 60 秒（分钟线）`;
+
+  return (
+    <div className="mx-auto max-w-7xl px-3 pb-10 pt-5 sm:px-5">
+      {/* 顶栏 */}
+      <header className="flex flex-wrap items-center gap-3">
+        <h1 className="font-serif text-[24px] font-bold tracking-tight text-ink">
+          指数与 ETF 分钟监控
+          <span className="text-gold-grad ml-3 align-middle text-[11px] font-semibold uppercase tracking-[0.3em]">Minute Watch</span>
+        </h1>
+        <span className="rounded-md bg-gold-soft px-2.5 py-1 text-xs font-medium text-gold-ink border border-gold-hair">正式行情</span>
+        <span className={`rounded-md px-2.5 py-1 text-xs font-medium border ${isTradeTime ? 'bg-[#fdecea] text-up border-[#f3c8c4]' : 'bg-ivory-card text-ink-muted border-stone-300/70'}`}>
+          {PHASE_LABEL[phase]}
+        </span>
+        <span className="num text-xs text-ink-muted">上海时间 {clockNow.hhmm.slice(0, 2)}:{clockNow.hhmm.slice(2, 4)}:{clockNow.hhmmss.slice(4, 6)}</span>
+        <div className="ml-auto flex items-center gap-2">
+          <a href="#" className="text-xs text-ink-muted underline-offset-2 hover:text-gold-deep hover:underline">← 返回监测页</a>
+          <button onClick={testAlert} className="inline-flex h-8 items-center rounded-md border border-stone-300/80 bg-ivory-card px-3 text-[13px] text-ink-soft hover:border-gold hover:text-gold-deep">
+            测试提醒
+          </button>
+        </div>
+      </header>
+      <div className="hairline-gold mt-3" />
+
+      {/* 顶部指数（仅行情展示；加入监控名单后才参与判断） */}
+      <div className="mt-4 grid grid-cols-2 gap-3 md:grid-cols-4">
+        {TOP_INDICES.map((idx) => {
+          const rt = engine.runtime.get(idx.id);
+          const q = rt?.quote;
+          const up = (q?.price ?? 0) >= (q?.prevClose ?? 1);
+          const color = !q ? 'text-ink-muted' : up ? 'text-up' : 'text-down';
+          const closes = rt ? [...rt.closes.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)) : [];
+          const line = miniLine(closes.map(([, c]) => c));
+          return (
+            <article key={idx.id} className="relative overflow-hidden rounded-2xl border border-gold-hair/60 bg-ivory-card p-4 shadow-card">
+              <b className="text-[14px] text-ink">{idx.name}</b>
+              <span className="ml-1.5 text-xs text-ink-muted">{idx.code}</span>
+              <div className={`num mt-1.5 text-[22px] font-semibold leading-none ${color}`}>
+                {q ? q.price.toFixed(2) : '—'}
+                {q && (
+                  <span className="ml-2 text-[12px] font-normal">
+                    {up ? '+' : ''}{(q.price - q.prevClose).toFixed(2)} · {up ? '+' : ''}{q.pct.toFixed(2)}%
+                  </span>
+                )}
+              </div>
+              {q && <div className="mt-0.5 text-[11px] text-ink-muted">行情时间 {fmtClockTime(q.timeStr)}</div>}
+              {line && <svg viewBox="0 0 120 40" className="absolute bottom-3 right-3 w-[38%]" preserveAspectRatio="none">
+                <polyline points={line} fill="none" stroke={up ? '#b3403a' : '#1f7a58'} strokeWidth="2" />
+              </svg>}
+              {!q && <div className="mt-3 text-xs text-ink-muted">等待行情…</div>}
+            </article>
+          );
+        })}
+      </div>
+
+      {/* 刷新控制 */}
+      <div className="mt-3 flex flex-wrap items-center gap-2.5 rounded-xl border border-gold-hair/60 bg-ivory-card px-4 py-3 shadow-card">
+        <label className="inline-flex items-center gap-1.5 text-[13px] text-ink-soft">
+          <input type="checkbox" checked={settings.auto} onChange={(e) => { updateSettings({ auto: e.target.checked }); if (e.target.checked) dueRef.current = 0; }} className="h-3.5 w-3.5 rounded border-stone-300 accent-[#b08d57]" />
+          自动刷新
+        </label>
+        <label className="inline-flex items-center gap-1 text-[13px] text-ink-soft">
+          每
+          <input
+            type="number" min={1} max={60} defaultValue={settings.intervalSec}
+            onBlur={(e) => applyInterval(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') { applyInterval((e.target as HTMLInputElement).value); (e.target as HTMLInputElement).blur(); } }}
+            className="num w-16 rounded-md border border-stone-300/80 bg-ivory-card px-2 py-1 text-[13px] outline-none focus:border-gold"
+          />
+          秒
+        </label>
+        <button onClick={() => void refresh(true)} disabled={fetchingRef.current} className="bg-gold-grad inline-flex h-8 items-center rounded-md px-3 text-[13px] font-medium text-white shadow-sm hover:brightness-105 disabled:opacity-60">
+          ↻ 立即刷新
+        </button>
+        <button onClick={() => setAddOpen(true)} className="inline-flex h-8 items-center rounded-md border border-gold bg-gold-soft px-3 text-[13px] font-medium text-gold-deep hover:border-gold-deep">
+          ＋ 添加指数 / ETF
+        </button>
+        {intervalMsg && <span className="text-xs text-up">{intervalMsg}</span>}
+        <span className="num ml-auto text-xs text-ink-muted">
+          {settings.auto ? `${countdown} 秒后更新` : '已暂停自动刷新（行情展示暂停，本页分钟监控随页面继续）'}
+        </span>
+      </div>
+
+      {/* 数据状态 */}
+      <div className="num mt-2 flex flex-wrap gap-x-5 gap-y-1 px-1 text-xs text-ink-muted">
+        <span>行情源时间 <b className="text-ink-soft">{sourceTime}</b></span>
+        <span>最近同步成功 <b className="text-ink-soft">{lastOkAt ? shanghaiClock(lastOkAt).hhmmss.replace(/(\d{2})(\d{2})(\d{2})/, '$1:$2:$3') : '—'}</b></span>
+        <span>实际生效间隔 <b className="text-ink-soft">{actualInterval}</b></span>
+        <span>
+          数据状态{' '}
+          <b className={connection === 'error' ? 'text-up' : dataStatus === '可能延迟' ? 'text-gold-deep' : 'text-ink-soft'}>{dataStatus}</b>
+        </span>
+        {errorMsg && <span className="text-up">原因：{errorMsg}</span>}
+        {phase === 'lunch' && <span className="text-gold-deep">午间休市：不生成虚假分钟，13:00 起恢复判断</span>}
+        {!settings.auto && <span className="text-gold-deep">自动刷新已关闭：本页为纯前端监控，页面打开期间分钟判断仍在运行（无独立后台通道）</span>}
+      </div>
+
+      {/* 全局统计 */}
+      <div className="mt-3 grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-gold-hair/60 bg-gold-hair/60 shadow-card md:grid-cols-4">
+        {[
+          { k: '监控标的', v: `${validCount}/${watch.length}`, u: '只（有效/总数）' },
+          { k: '本分钟超阈值', v: String(overCount), u: '只', hot: overCount > 0 },
+          { k: '当前阈值', v: fmtYi(engine.thresholdFen), u: '亿' },
+          { k: '本分钟最高成交额', v: maxYi === null ? '—' : fmtYi(maxYi), u: maxYi === null ? '' : '亿' },
+        ].map((s) => (
+          <div key={s.k} className="bg-ivory-card px-4 py-3.5">
+            <small className="text-xs text-ink-muted">{s.k}</small>
+            <div className="num mt-1 text-[22px] font-semibold leading-none">
+              <span className={s.hot ? 'text-up' : 'text-ink'}>{s.v}</span>
+              <span className="ml-1.5 text-xs font-normal text-ink-muted">{s.u}</span>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* 排行 */}
+      <section className="mt-3 overflow-hidden rounded-2xl border border-gold-hair/60 bg-ivory-card shadow-card">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+          <h2 className="font-serif text-[16px] font-bold text-ink">成交额排行</h2>
+          <div className="flex items-center gap-2">
+            <input
+              value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索名称或代码"
+              className="h-8 w-40 rounded-md border border-stone-300/80 bg-ivory-card px-2 text-[13px] outline-none placeholder:text-stone-400 focus:border-gold"
+            />
+            <button
+              onClick={() => setOnlyOver((v) => !v)}
+              className={`h-8 rounded-md border px-3 text-[13px] ${onlyOver ? 'border-gold-deep bg-gold-soft font-medium text-gold-deep' : 'border-stone-300/80 bg-ivory-card text-ink-soft hover:border-gold'}`}
+            >
+              仅看超阈值
+            </button>
+          </div>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full whitespace-nowrap text-[13px]">
+            <thead>
+              <tr className="bg-[#faf7f0] text-right text-xs text-ink-muted">
+                <th className="px-4 py-2.5 text-left font-normal">名称 / 代码</th>
+                <th className="px-3 py-2.5 font-normal">近 15 交易分钟（亿）</th>
+                <th className="px-3 py-2.5 font-normal">上分钟</th>
+                <th className="px-3 py-2.5 font-normal">本分钟 ↓</th>
+                <th className="px-3 py-2.5 font-normal">阈值进度</th>
+                <th className="px-3 py-2.5 font-normal">状态</th>
+                <th className="px-2 py-2.5 font-normal"> </th>
+              </tr>
+            </thead>
+            <tbody className="num">
+              {rows.map((r) => {
+                const over = r.est !== null && r.est > engine.thresholdFen;
+                const c = over ? '#b3403a' : '#b08d57';
+                const pct = r.est !== null ? (r.est / engine.thresholdFen) * 100 : 0;
+                return (
+                  <tr key={r.inst.id} className="border-t border-[#f0e9dc] hover:bg-[#fffcf3]">
+                    <td className="px-4 py-2.5 text-left">
+                      <b className="font-semibold text-ink">{r.inst.name}</b>
+                      <div className="text-xs text-ink-muted">
+                        {r.inst.code} · {r.inst.market} · {r.inst.kind}
+                        {r.inst.kind === '指数' && <span className="ml-1 text-gold-ink">（成分股合计口径）</span>}
+                      </div>
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <MinuteBars bars={r.chartBars} color={c} />
+                    </td>
+                    <td className="px-3 py-2.5 text-right text-ink-soft">{fmtYi(r.confirmedPrev)}</td>
+                    <td className={`px-3 py-2.5 text-right ${over ? 'font-semibold text-up' : 'text-ink'}`}>
+                      {r.est !== null ? (
+                        <b className="text-[15px]">{fmtYi(r.est)}</b>
+                      ) : (
+                        <span className="text-xs text-ink-muted">{isTradeTime ? '等待分钟结束' : '—'}</span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5 text-right">
+                      {r.est !== null ? (
+                        <>
+                          {+(pct.toFixed(1))}%
+                          <div className="ml-auto mt-1 h-[5px] w-24 rounded bg-[#f1ebdf]">
+                            <div className="h-full rounded" style={{ background: c, width: `${Math.min(100, pct)}%` }} />
+                          </div>
+                        </>
+                      ) : '—'}
+                    </td>
+                    <td className={`px-3 py-2.5 text-right ${r.status === '已超阈值' ? 'font-medium text-up' : r.status === '可能延迟' ? 'text-gold-deep' : 'text-ink-muted'}`}>
+                      <span className="rounded bg-[#faf4e7] px-2 py-1 text-xs" style={over ? { background: '#ffedeb', color: '#d44333' } : undefined}>{r.status}</span>
+                    </td>
+                    <td className="px-2 py-2.5 text-right">
+                      <button onClick={() => removeInstrument(r.inst)} className="px-1 text-xs text-ink-muted hover:text-up" aria-label={`移除 ${r.inst.name}`}>移除</button>
+                    </td>
+                  </tr>
+                );
+              })}
+              {rows.length === 0 && (
+                <tr><td colSpan={7} className="px-4 py-8 text-center text-ink-muted">
+                  {watch.length === 0 ? '监控列表为空，点击「添加指数 / ETF」加入标的' : '暂无匹配标的，可清除搜索或筛选'}
+                </td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+        <footer className="border-t border-[#f0e9dc] px-4 py-2.5 text-xs text-ink-muted">
+          按单个标的自然分钟累计成交额排序 · 本分钟为盘中估算（快照当日累计做差，含 ≤{settings.intervalSec} 秒轮询间隙误差），分钟结束后以新浪 1 分钟线收盘确认值修正
+        </footer>
+      </section>
+
+      {/* 设置 + 记录 */}
+      <div className="mt-3 grid gap-3 lg:grid-cols-[340px_minmax(0,1fr)]">
+        <aside className="rounded-2xl border border-gold-hair/60 bg-ivory-card p-4 shadow-card">
+          <h2 className="font-serif text-[16px] font-bold text-ink">预警设置</h2>
+          <p className="mt-1 text-xs text-ink-muted">单个标的本分钟成交额严格大于阈值时提醒（等于不提醒）</p>
+          <form className="mt-2.5 flex items-center gap-2" onSubmit={applyThreshold}>
+            <input
+              type="number" min={0.01} max={9999} step={0.01} value={thresholdInput}
+              onChange={(e) => setThresholdInput(e.target.value)}
+              className="num w-full rounded-md border border-stone-300/80 px-3 py-2 text-[18px] font-semibold outline-none focus:border-gold"
+              aria-label="阈值（亿元）"
+            />
+            <span className="whitespace-nowrap text-[13px] text-ink-soft">亿元</span>
+            <button className="bg-gold-grad inline-flex h-9 flex-none items-center rounded-md px-3 text-[13px] font-medium text-white">应用</button>
+          </form>
+          {thresholdMsg && <p className="mt-1 text-xs text-gold-deep">{thresholdMsg}</p>}
+          <label className="mt-3 flex items-center justify-between text-[13px] text-ink-soft">
+            声音提醒
+            <input type="checkbox" checked={settings.sound} onChange={(e) => { activateAudio(); updateSettings({ sound: e.target.checked }); }} className="h-4 w-4 accent-[#b08d57]" />
+          </label>
+          <button onClick={toggleNotification} className="bg-gold-grad mt-3 w-full rounded-md py-2 text-[13px] font-medium text-white">
+            {notifState === '已开启，可点击顶部「测试提醒」试听' ? '关闭浏览器通知' : '开启浏览器通知'}
+          </button>
+          <small className="mt-1.5 block text-xs leading-relaxed text-ink-muted">
+            {notifState}。通知需浏览器授权；声音需先有一次点击交互激活。每标的每分钟最多提醒一次；多只同时触发合并为一条系统通知。本页为纯前端实现：关闭页面后无法接收通知。
+          </small>
+        </aside>
+
+        <aside className="rounded-2xl border border-gold-hair/60 bg-ivory-card p-4 shadow-card">
+          <div className="flex items-center justify-between">
+            <h2 className="font-serif text-[16px] font-bold text-ink">预警记录</h2>
+            <button onClick={clearAlerts} className="text-xs text-ink-muted hover:text-up">清空</button>
+          </div>
+          <div className="mt-2 max-h-[420px] overflow-y-auto">
+            {engine.allAlerts.length === 0 && <p className="py-6 text-center text-sm text-ink-muted">暂无预警。阈值以上首次出现时这里会出现记录。</p>}
+            {engine.allAlerts.map((a) => (
+              <article key={a.key} className="border-b border-[#f0e9dc] py-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <b className="text-[13px] text-ink">{a.name} <span className="num text-ink-muted">{a.code}</span></b>
+                  <b className="num text-[13px] text-up">{fmtYi(a.fen)} 亿</b>
+                </div>
+                <small className="num mt-0.5 block text-xs text-ink-muted">
+                  {a.date.slice(4, 6)}-{a.date.slice(6, 8)} {a.minute} 分钟 · 阈值 {fmtYi(a.thresholdFen)} 亿 · {a.detectedAt.slice(11)} 检测
+                </small>
+                <small className="mt-0.5 block text-xs">
+                  <span className={`rounded px-1.5 py-0.5 ${a.type === 'intraday' ? 'bg-[#ffedeb] text-[#d44333]' : a.type === 'confirm' ? 'bg-gold-soft text-gold-ink' : 'bg-stone-100 text-ink-muted'}`}>
+                    {a.type === 'intraday' ? '盘中实时' : a.type === 'confirm' ? '分钟收盘确认' : '补报（仅记录）'}
+                  </span>
+                  <span className="ml-1.5 text-ink-muted">{a.source}</span>
+                  {a.correctedNote && <span className="ml-1.5 text-gold-deep">{a.correctedNote}</span>}
+                </small>
+              </article>
+            ))}
+          </div>
+        </aside>
+      </div>
+
+      {/* 边界说明 */}
+      <footer className="mt-4 rounded-xl border border-stone-200 bg-ivory-card/70 px-4 py-3 text-xs leading-relaxed text-ink-muted">
+        免费数据源与部署边界（如实标注）：行情来自腾讯 qt.gtimg.cn 公开快照与新浪公开分钟 K，均为免费接口，延迟与限流以源为准；法定节假日无法离线判定，以行情源日期为准；指数成交额为交易所成分股合计口径（与 ETF 自身成交额不同，不能互相替代）；本页部署于 GitHub Pages 静态托管，监控仅在本页打开时运行，关闭页面即停止——如需常驻后台监控，请在本机以本地服务方式运行（说明见 README）。
+      </footer>
+
+      {/* 添加对话框 */}
+      {addOpen && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#21190455] p-4" onClick={() => setAddOpen(false)}>
+          <div className="w-full max-w-md rounded-2xl border border-gold-hair bg-ivory-card p-5 shadow-lift" onClick={(e) => e.stopPropagation()}>
+            <h2 className="font-serif text-[16px] font-bold text-ink">添加监控标的</h2>
+            <p className="mt-1 text-xs text-ink-muted">按名称或代码搜索预设与常用标的；ETF 按基金自身成交额监控，指数按成分股合计口径。</p>
+            <input
+              autoFocus value={addQuery} onChange={(e) => { setAddQuery(e.target.value); setAddMsg(''); }}
+              placeholder="搜索名称或代码，如 510300 / 科创"
+              className="mt-2.5 w-full rounded-md border border-stone-300/80 px-3 py-2 text-[13px] outline-none focus:border-gold"
+            />
+            <div className="mt-2 max-h-56 overflow-y-auto rounded-lg border border-[#f0e9dc]">
+              {candidates.map((c) => {
+                const added = watch.some((w) => w.id === c.id);
+                return (
+                  <div key={c.id} className="flex items-center justify-between border-b border-[#f0e9dc] px-3 py-2 last:border-0">
+                    <div className="text-[13px]">
+                      <b className="text-ink">{c.name}</b>
+                      <span className="num ml-1.5 text-xs text-ink-muted">{c.code} · {c.market} · {c.kind}</span>
+                    </div>
+                    <button
+                      disabled={added}
+                      onClick={() => addInstrument(c)}
+                      className={`rounded-md px-2.5 py-1 text-xs ${added ? 'cursor-not-allowed bg-stone-100 text-ink-muted' : 'bg-gold-soft text-gold-deep hover:bg-gold hover:text-white'}`}
+                    >
+                      {added ? '已在列表' : '添加'}
+                    </button>
+                  </div>
+                );
+              })}
+              {candidates.length === 0 && <p className="px-3 py-4 text-center text-xs text-ink-muted">无匹配候选，可用下方自定义录入</p>}
+            </div>
+            <div className="mt-3 grid grid-cols-[auto_1fr_1fr_auto] items-center gap-2">
+              <select value={customKind} onChange={(e) => setCustomKind(e.target.value as 'ETF' | '指数')} className="rounded-md border border-stone-300/80 px-2 py-1.5 text-[13px]">
+                <option>ETF</option><option>指数</option>
+              </select>
+              <input value={customCode} onChange={(e) => setCustomCode(e.target.value)} placeholder="6 位代码" maxLength={6} className="num rounded-md border border-stone-300/80 px-2 py-1.5 text-[13px]" />
+              <input value={customName} onChange={(e) => setCustomName(e.target.value)} placeholder="名称" maxLength={18} className="rounded-md border border-stone-300/80 px-2 py-1.5 text-[13px]" />
+              <button onClick={addCustom} className="rounded-md border border-gold bg-gold-soft px-3 py-1.5 text-[13px] text-gold-deep">录入</button>
+            </div>
+            {addMsg && <p className="mt-1.5 text-xs text-up">{addMsg}</p>}
+            <div className="mt-3 flex justify-end">
+              <button onClick={() => setAddOpen(false)} className="rounded-md border border-stone-300/80 px-4 py-1.5 text-[13px] text-ink-soft">关闭</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 页内弹窗 */}
+      {toast && (
+        <div role="alert" className="fixed right-4 top-16 z-50 max-w-[92%] whitespace-pre-line rounded-xl border-l-4 border-[#ff7663] bg-[#342d21] px-5 py-4 text-[13px] leading-relaxed text-white shadow-lift">
+          <b>{toast.title}</b>
+          <div className="num mt-1">{toast.body}</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ---------- 近 15 分钟柱图（含当前未结束分钟） ---------- */
+function MinuteBars({ bars, color }: { bars: { minute: string; fen: number }[]; color: string }) {
+  if (bars.length === 0) return <span className="text-xs text-ink-muted">—</span>;
+  const max = Math.max(...bars.map((b) => b.fen), 1);
+  return (
+    <svg width={15 * 8} height={30} className="inline-block">
+      {bars.map((b, i) => {
+        const h = Math.max(2, (b.fen / max) * 28);
+        return (
+          <rect key={b.minute} x={i * 8} y={29 - h} width={5} height={h} rx={1.5} fill={color} opacity={i === bars.length - 1 ? 1 : 0.42}>
+            <title>{`${b.minute} 分钟 · ${fmtYi(b.fen)} 亿`}</title>
+          </rect>
+        );
+      })}
+    </svg>
+  );
+}
+
+/** 指数分时迷你线（真实分钟收盘价序列，缺口不补点） */
+function miniLine(values: number[]): string | null {
+  if (values.length < 2) return null;
+  const lo = Math.min(...values);
+  const range = Math.max(...values) - lo || 1;
+  return values.map((v, i) => `${(i / (values.length - 1)) * 118 + 1},${38 - 34 * ((v - lo) / range)}`).join(' ');
+}
