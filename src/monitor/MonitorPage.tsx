@@ -345,13 +345,44 @@ export default function MonitorPage() {
     }
   };
 
-  const testAlert = () => {
+  const testAlert = async () => {
     activateAudio();
     const clock = shanghaiClock(new Date());
-    const body = `${clock.hhmm.slice(0, 2)}:${clock.hhmm.slice(2, 4)} 测试分钟成交 ${fmtYi(engine.thresholdFen + 3.6e9)} 亿，大于 ${fmtYi(engine.thresholdFen)} 亿` +
-      (notifOnRef.current ? '' : '\n当前仅页内提醒，请开启浏览器通知。');
-    showToast('测试预警 · 创业板ETF易方达 159915（不入正式记录）', body);
+    const title = '测试预警 · 创业板ETF易方达 159915';
+    const body = `${clock.hhmm.slice(0, 2)}:${clock.hhmm.slice(2, 4)} 测试分钟成交 ${fmtYi(engine.thresholdFen + 3.6e9)} 亿，大于 ${fmtYi(engine.thresholdFen)} 亿`;
+    showToast('测试预警 · 创业板ETF易方达 159915（不入正式记录）', body + (settings.sound ? '' : '\n声音提醒已关闭'));
     if (settings.sound) beep();
+    // 真实浏览器系统通知：在同一次用户手势内请求授权并弹出
+    if (typeof Notification === 'undefined') {
+      setNotifState('当前环境不支持系统通知，页内提醒继续可用');
+      return;
+    }
+    let perm = Notification.permission;
+    if (perm !== 'granted') {
+      try {
+        perm = await Notification.requestPermission();
+      } catch { /* ignore */ }
+      if (perm === 'granted') {
+        notifOnRef.current = true;
+        setNotifState('已开启，可点击顶部「测试提醒」试听');
+      } else if (perm === 'denied') {
+        setNotifState('授权被拒绝。请在浏览器站点设置中允许通知后重试，页内提醒仍可用');
+        showToast('浏览器通知未授权', '请在浏览器地址栏右侧的站点设置中允许「通知」后重试。页内弹窗与声音提醒仍可用。');
+        return;
+      } else {
+        setNotifState('未获授权，页内提醒仍可用');
+        return;
+      }
+    } else if (!notifOnRef.current) {
+      notifOnRef.current = true;
+      setNotifState('已开启，可点击顶部「测试提醒」试听');
+    }
+    try {
+      const n = new Notification(`【测试】${title}`, { body, tag: 'mon-test', silent: !settings.sound });
+      n.onclick = () => window.focus();
+    } catch {
+      setNotifState('系统通知发送失败（环境限制），页内提醒继续可用');
+    }
   };
 
   const clearAlerts = () => {
@@ -423,7 +454,7 @@ export default function MonitorPage() {
   const actualInterval = `${settings.intervalSec} 秒（快照）· 60 秒（分钟线）`;
 
   return (
-    <div className="mx-auto max-w-7xl px-3 pb-10 pt-5 sm:px-5">
+    <div className="mx-auto max-w-[1560px] px-3 pb-10 pt-4 sm:px-5">
       {/* 顶栏 */}
       <header className="flex flex-wrap items-center gap-3">
         <h1 className="font-serif text-[24px] font-bold tracking-tight text-ink">
@@ -517,8 +548,11 @@ export default function MonitorPage() {
         {!settings.auto && <span className="text-gold-deep">自动刷新已关闭：本页为纯前端监控，页面打开期间分钟判断仍在运行（无独立后台通道）</span>}
       </div>
 
+      {/* 主区：左侧统计+排行，右侧预警设置/记录上下并排（对齐参考稿布局） */}
+      <div className="mt-3 grid items-start gap-3 xl:grid-cols-[minmax(0,1fr)_330px]">
+      <section className="overflow-hidden rounded-2xl border border-gold-hair/60 bg-ivory-card shadow-card">
       {/* 全局统计 */}
-      <div className="mt-3 grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-gold-hair/60 bg-gold-hair/60 shadow-card md:grid-cols-4">
+      <div className="grid grid-cols-2 gap-px border-b border-gold-hair/60 bg-gold-hair/60 md:grid-cols-4">
         {[
           { k: '监控标的', v: `${validCount}/${watch.length}`, u: '只（有效/总数）' },
           { k: '本分钟超阈值', v: String(overCount), u: '只', hot: overCount > 0 },
@@ -536,8 +570,7 @@ export default function MonitorPage() {
       </div>
 
       {/* 排行 */}
-      <section className="mt-3 overflow-hidden rounded-2xl border border-gold-hair/60 bg-ivory-card shadow-card">
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gold-hair/60 bg-[#faf7f0]/60 px-4 py-3">
           <h2 className="font-serif text-[16px] font-bold text-ink">成交额排行</h2>
           <div className="flex items-center gap-2">
             <input
@@ -622,8 +655,8 @@ export default function MonitorPage() {
         </footer>
       </section>
 
-      {/* 设置 + 记录 */}
-      <div className="mt-3 grid gap-3 lg:grid-cols-[340px_minmax(0,1fr)]">
+      {/* 右侧：预警设置 + 预警记录（上下并排） */}
+      <div className="space-y-3">
         <aside className="rounded-2xl border border-gold-hair/60 bg-ivory-card p-4 shadow-card">
           <h2 className="font-serif text-[16px] font-bold text-ink">预警设置</h2>
           <p className="mt-1 text-xs text-ink-muted">单个标的本分钟成交额严格大于阈值时提醒（等于不提醒）</p>
@@ -677,6 +710,7 @@ export default function MonitorPage() {
             ))}
           </div>
         </aside>
+      </div>
       </div>
 
       {/* 边界说明 */}
