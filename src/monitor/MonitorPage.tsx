@@ -44,7 +44,8 @@ export default function MonitorPage() {
   /* ---------- 初始化（localStorage 同步读取） ---------- */
   const init = useMemo(() => {
     const loaded = loadWatch();
-    let instruments = loaded.instruments;
+    // 指数仅顶部展示不参与预警：历史名单里的指数一律移除
+    let instruments = loaded.instruments.filter((i) => i.kind === 'ETF');
     let seeded = loaded.seeded;
     if (!seeded && !isSeeded()) {
       instruments = SEED_INSTRUMENTS;
@@ -287,7 +288,6 @@ export default function MonitorPage() {
   const [addMsg, setAddMsg] = useState('');
   const [customCode, setCustomCode] = useState('');
   const [customName, setCustomName] = useState('');
-  const [customKind, setCustomKind] = useState<'ETF' | '指数'>('ETF');
 
   const candidates = useMemo(() => {
     const q = addQuery.trim().toLowerCase();
@@ -313,7 +313,7 @@ export default function MonitorPage() {
   };
 
   const addCustom = () => {
-    const inst = customInstrument(customCode, customName, customKind);
+    const inst = customInstrument(customCode, customName, 'ETF');
     if (!inst) {
       setAddMsg('请输入 6 位数字代码与名称（代码作为字符串保存，保留前导零）');
       return;
@@ -512,7 +512,7 @@ export default function MonitorPage() {
       </header>
       <div className="hairline-gold mt-3" />
 
-      {/* 顶部指数（仅行情展示；加入监控名单后才参与判断） */}
+      {/* 顶部指数（仅行情展示，不参与预警） */}
       <div className="mt-4 grid grid-cols-2 gap-3 md:grid-cols-4">
         {TOP_INDICES.map((idx) => {
           const rt = engine.runtime.get(idx.id);
@@ -771,7 +771,7 @@ export default function MonitorPage() {
 
       {/* 边界说明 */}
       <footer className="mt-4 rounded-xl border border-stone-200 bg-ivory-card/70 px-4 py-3 text-xs leading-relaxed text-ink-muted">
-        免费数据源与部署边界（如实标注）：行情来自腾讯 qt.gtimg.cn 公开快照与新浪公开分钟 K，均为免费接口，延迟与限流以源为准；法定节假日无法离线判定，以行情源日期为准；指数成交额为交易所成分股合计口径（与 ETF 自身成交额不同，不能互相替代）；本页部署于 GitHub Pages 静态托管，监控仅在本页打开时运行，关闭页面即停止——如需常驻后台监控，请在本机以本地服务方式运行（说明见 README）。
+        免费数据源与部署边界（如实标注）：行情来自腾讯 qt.gtimg.cn 公开快照与新浪公开分钟 K，均为免费接口，延迟与限流以源为准；法定节假日无法离线判定，以行情源日期为准；顶部指数仅作行情展示不参与预警，ETF 按基金自身成交额监控；本页部署于 GitHub Pages 静态托管，监控仅在本页打开时运行，关闭页面即停止——如需常驻后台监控，请在本机以本地服务方式运行（说明见 README）。
       </footer>
 
       {/* 添加对话框 */}
@@ -779,7 +779,7 @@ export default function MonitorPage() {
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#21190455] p-4" onClick={() => setAddOpen(false)}>
           <div className="w-full max-w-md rounded-2xl border border-gold-hair bg-ivory-card p-5 shadow-lift" onClick={(e) => e.stopPropagation()}>
             <h2 className="font-serif text-[16px] font-bold text-ink">添加监控标的</h2>
-            <p className="mt-1 text-xs text-ink-muted">按名称或代码搜索预设与常用标的；ETF 按基金自身成交额监控，指数按成分股合计口径。</p>
+            <p className="mt-1 text-xs text-ink-muted">按名称或代码搜索预设与常用 ETF；ETF 按基金自身成交额监控。顶部指数仅供行情展示，不开放预警。</p>
             <input
               autoFocus value={addQuery} onChange={(e) => { setAddQuery(e.target.value); setAddMsg(''); }}
               placeholder="搜索名称或代码，如 510300 / 科创"
@@ -807,9 +807,7 @@ export default function MonitorPage() {
               {candidates.length === 0 && <p className="px-3 py-4 text-center text-xs text-ink-muted">无匹配候选，可用下方自定义录入</p>}
             </div>
             <div className="mt-3 grid grid-cols-[auto_1fr_1fr_auto] items-center gap-2">
-              <select value={customKind} onChange={(e) => setCustomKind(e.target.value as 'ETF' | '指数')} className="rounded-md border border-stone-300/80 px-2 py-1.5 text-[13px]">
-                <option>ETF</option><option>指数</option>
-              </select>
+              <span className="rounded-md border border-stone-300/80 bg-stone-50 px-2 py-1.5 text-[13px] text-ink-soft">ETF</span>
               <input value={customCode} onChange={(e) => setCustomCode(e.target.value)} placeholder="6 位代码" maxLength={6} className="num rounded-md border border-stone-300/80 px-2 py-1.5 text-[13px]" />
               <input value={customName} onChange={(e) => setCustomName(e.target.value)} placeholder="名称" maxLength={18} className="rounded-md border border-stone-300/80 px-2 py-1.5 text-[13px]" />
               <button onClick={addCustom} className="rounded-md border border-gold bg-gold-soft px-3 py-1.5 text-[13px] text-gold-deep">录入</button>

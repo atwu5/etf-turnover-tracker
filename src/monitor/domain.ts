@@ -264,6 +264,8 @@ export class MonitorEngine {
   }
 
   private pushAlert(rt: Runtime, date: string, minute: string, fen: number, type: AlertRecord['type'], now: Date): AlertRecord | null {
+    // 指数仅作顶部行情展示，永不触发预警
+    if (rt.inst.kind === '指数') return null;
     const key = dedupKey(rt.inst.id, date, minute);
     if (rt.alerted.has(minute) || this.knownKeys.has(key)) return null;
     rt.alerted.add(minute);

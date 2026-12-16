@@ -32,9 +32,9 @@ const PRESET_ROWS: PresetRow[] = [
   { code: '159922', name: '中证500ETF嘉实', market: '深市', kind: 'ETF' },
   { code: '560010', name: '中证1000ETF广发', market: '沪市', kind: 'ETF' },
   { code: '510050', name: '上证50ETF华夏', market: '沪市', kind: 'ETF' },
-  // 顶部指数（默认加入监控的展示卡；是否参与预警由监控名单决定）
+  // 顶部指数（仅行情展示，不参与预警）
   { code: '000001', name: '上证指数', market: '沪市', kind: '指数' },
-  { code: '000688', name: '科创50', market: '沪市', kind: '指数' },
+  { code: '000680', name: '科创综指', market: '沪市', kind: '指数' },
   { code: '399001', name: '深证成指', market: '深市', kind: '指数' },
   { code: '399006', name: '创业板指', market: '深市', kind: '指数' },
 ];
@@ -49,9 +49,9 @@ export const TOP_INDICES: Instrument[] = PRESET_ROWS.filter((r) => r.kind === '�
   toInstrument,
 );
 
-/** 添加对话框的搜索候选（预设 + 顶部指数 + 既有监测池常用 ETF） */
+/** 添加对话框的搜索候选（预设 ETF + 常用 ETF；指数仅顶部展示不开放监控） */
 export const SEARCH_CANDIDATES: Instrument[] = [
-  ...PRESET_ROWS.map(toInstrument),
+  ...PRESET_ROWS.filter((r) => r.kind === 'ETF').map(toInstrument),
   { id: 'SH:ETF:510310', tcode: 'sh510310', code: '510310', name: '沪深300ETF易方达', market: '沪市', kind: 'ETF' },
   { id: 'SZ:ETF:159919', tcode: 'sz159919', code: '159919', name: '沪深300ETF嘉实', market: '深市', kind: 'ETF' },
   { id: 'SH:ETF:512100', tcode: 'sh512100', code: '512100', name: '中证1000ETF南方', market: '沪市', kind: 'ETF' },
