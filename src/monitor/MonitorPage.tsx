@@ -63,6 +63,8 @@ export default function MonitorPage() {
 
   const engineRef = useRef(init.engine);
   const engine = engineRef.current;
+
+  type SortKey = 'today' | 'yesterday' | 'diff' | 'prev' | 'cur' | 'progress';
   // 调试探针（控制台可用 __monEngine 检查运行时状态）
   (window as unknown as Record<string, unknown>).__monEngine = engine;
 
@@ -79,6 +81,9 @@ export default function MonitorPage() {
   const [addOpen, setAddOpen] = useState(false);
   const [onlyOver, setOnlyOver] = useState(false);
   const [query, setQuery] = useState('');
+  // 排行排序：点击表头切换升降序；默认今日成交从高到低
+  const [sortKey, setSortKey] = useState<SortKey>('today');
+  const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc');
   const [thresholdInput, setThresholdInput] = useState(String(settings.thresholdYi));
   const [thresholdMsg, setThresholdMsg] = useState('');
   const [intervalMsg, setIntervalMsg] = useState('');
@@ -439,13 +444,35 @@ export default function MonitorPage() {
       if (!q) return true;
       return r.inst.code.includes(q) || r.inst.name.toLowerCase().includes(q);
     });
+    const valueOf = (r: (typeof list)[number]): number | null => {
+      switch (sortKey) {
+        case 'yesterday': return r.yesterdayFen;
+        case 'today': return r.todayFen;
+        case 'diff': return r.diffFen;
+        case 'prev': return r.confirmedPrev;
+        case 'cur': return r.est;
+        case 'progress': return r.est !== null ? r.est / engineRef.current.thresholdFen : null;
+      }
+    };
     return filtered.sort((a, b) => {
-      const av = a.est ?? -1;
-      const bv = b.est ?? -1;
-      if (av !== bv) return bv - av;
+      const av = valueOf(a);
+      const bv = valueOf(b);
+      // 空值置底，与方向无关；同值按标识稳定排序
+      if (av === null && bv === null) return a.inst.id < b.inst.id ? -1 : 1;
+      if (av === null) return 1;
+      if (bv === null) return -1;
+      if (av !== bv) return sortDir === 'desc' ? bv - av : av - bv;
       return a.inst.id < b.inst.id ? -1 : 1;
     });
   })();
+
+  const toggleSort = (k: SortKey) => {
+    if (sortKey === k) setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+    else {
+      setSortKey(k);
+      setSortDir('desc');
+    }
+  };
 
   const validCount = rows.filter((r) => r.quoteToday).length;
   const overCount = rows.filter((r) => r.est !== null && r.est > engine.thresholdFen).length;
@@ -601,12 +628,23 @@ export default function MonitorPage() {
               <tr className="bg-[#faf7f0] text-right text-xs text-ink-muted">
                 <th className="px-4 py-2.5 text-left font-normal">名称 / 代码</th>
                 <th className="px-3 py-2.5 font-normal">近 15 交易分钟（亿）</th>
-                <th className="px-3 py-2.5 font-normal">昨日成交</th>
-                <th className="px-3 py-2.5 font-normal">今日成交</th>
-                <th className="px-3 py-2.5 font-normal">差额（环比）</th>
-                <th className="px-3 py-2.5 font-normal">上分钟</th>
-                <th className="px-3 py-2.5 font-normal">本分钟 ↓</th>
-                <th className="px-3 py-2.5 font-normal">阈值进度</th>
+                {([
+                  ['yesterday', '昨日成交', 'hidden md:table-cell'],
+                  ['today', '今日成交', 'hidden md:table-cell'],
+                  ['diff', '差额（环比）', 'hidden md:table-cell'],
+                  ['prev', '上分钟', ''],
+                  ['cur', '本分钟', ''],
+                  ['progress', '阈值进度', ''],
+                ] as [SortKey, string, string][]).map(([k, label, extra]) => (
+                  <th
+                    key={k}
+                    onClick={() => toggleSort(k)}
+                    className={`cursor-pointer select-none px-3 py-2.5 font-normal hover:text-gold-deep ${extra} ${sortKey === k ? 'text-gold-deep' : ''}`}
+                    title="点击切换升/降序"
+                  >
+                    {sortKey === k ? `${label} ${sortDir === 'desc' ? '↓' : '↑'}` : label}
+                  </th>
+                ))}
                 <th className="px-3 py-2.5 font-normal">状态</th>
                 <th className="px-2 py-2.5 font-normal"> </th>
               </tr>
