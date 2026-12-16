@@ -186,6 +186,7 @@ export interface Runtime {
   estFen: number | null;         // 盘中估算（分）
   bars: Map<string, number>;     // 已确认分钟成交额（分），键=起始标签（今日）
   closes: Map<string, number>;   // 分钟收盘价（分时线）
+  history: Map<string, Map<string, number>>; // 跨日分钟成交额：date → minute → 分（resetDay 不清除，供昨日环比）
   alerted: Set<string>;          // 已发预警的分钟
   intradayRecs: Map<string, AlertRecord>; // 盘中触发的记录（供修正）
   pendingConfirm: Map<string, number>;    // 待收盘确认分钟 → 结束秒数
@@ -213,7 +214,7 @@ export class MonitorEngine {
         this.runtime.set(inst.id, {
           inst, quote: null, date: null, minute: null,
           baselineFen: null, estFen: null,
-          bars: new Map(), closes: new Map(),
+          bars: new Map(), closes: new Map(), history: new Map(),
           alerted: new Set(), intradayRecs: new Map(), pendingConfirm: new Map(),
           lastCumFen: null, lastMinute: null, lastQuoteAt: 0, stale: false,
         });
@@ -332,7 +333,17 @@ export class MonitorEngine {
     if (!lastDate) return [];
     if (!rt.date) this.resetDay(rt, lastDate);
     for (const b of bars) {
-      if (b.date !== rt.date || b.fen <= 0) continue;
+      if (!/^\d{8}$/.test(b.date) || b.fen <= 0) continue;
+      // 跨日历史（昨日环比用）：任意日期都写入，各日独立保存，取较大值
+      let hday = rt.history.get(b.date);
+      if (!hday) {
+        hday = new Map();
+        rt.history.set(b.date, hday);
+      }
+      const prevH = hday.get(b.minute);
+      if (prevH === undefined || b.fen > prevH) hday.set(b.minute, b.fen);
+      if (b.date !== rt.date) continue;
+
       const isCurrent = rt.minute === b.minute;
       // 未结束的当前分钟允许覆盖增长；历史分钟旧值不得覆盖较新确认值
       const prevConfirmed = rt.bars.get(b.minute);
@@ -372,6 +383,35 @@ export class MonitorEngine {
     for (const rt of this.runtime.values()) {
       rt.stale = rt.lastQuoteAt > 0 && now.getTime() - rt.lastQuoteAt > limit;
     }
+  }
+
+  /** 某交易日全天分钟合计（分）；无数据 null */
+  dayTotalFen(instId: string, date: string): number | null {
+    const h = this.runtime.get(instId)?.history.get(date);
+    if (!h || h.size === 0) return null;
+    let s = 0;
+    h.forEach((v) => (s += v));
+    return s;
+  }
+
+  /** 某交易日截至某分钟（起始标签，含）的累计（分） */
+  cumUntilFen(instId: string, date: string, hhmm: string): number | null {
+    const h = this.runtime.get(instId)?.history.get(date);
+    if (!h || h.size === 0) return null;
+    let s = 0;
+    h.forEach((v, k) => {
+      if (k <= hhmm) s += v;
+    });
+    return s;
+  }
+
+  /** 最近一个已完结的交易日（today 之前的最大日期）；无 null */
+  prevTradeDate(instId: string): string | null {
+    const rt = this.runtime.get(instId);
+    if (!rt || rt.history.size === 0) return null;
+    const dates = [...rt.history.keys()].sort();
+    const older = rt.date ? dates.filter((d) => d < rt.date!) : dates.slice(0, -1);
+    return older.at(-1) ?? null;
   }
 
   /** 阈值调低后立即重查当前有效分钟（已报分钟不重复） */

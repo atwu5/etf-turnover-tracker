@@ -14,7 +14,8 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import {
   MonitorEngine, fenToYi, yiToFen, shanghaiClock, phaseOf,
-  prevTradingMinute, type AlertRecord, type Instrument, type Phase,
+  prevTradingMinute, minuteStartFromTimeStr, wanToFen,
+  type AlertRecord, type Instrument, type Phase,
 } from './domain';
 import { fetchMinuteBars, fetchMonitorSnapshots, type MonitorSnapshot } from './data';
 import { SEARCH_CANDIDATES, SEED_INSTRUMENTS, TOP_INDICES, customInstrument } from './presets';
@@ -407,6 +408,16 @@ export default function MonitorPage() {
       const quote = rt?.quote ?? null;
       const quoteToday = quote?.timeStr.slice(0, 8) === clockNow.date;
       const est = quoteToday ? rt?.estFen ?? null : null;
+      // 三列新字段：昨日成交 / 今日成交 / 差额（环比 = 今日截至最新 − 昨日同一时刻）
+      const todayFen = quoteToday && quote ? wanToFen(quote.amountWan) : null;
+      const yDate = engine.prevTradeDate(inst.id);
+      const yesterdayFen = yDate ? engine.dayTotalFen(inst.id, yDate) : null;
+      const refMinute =
+        curMinute ??
+        (quoteToday && quote ? refMinuteOfQuote(quote.timeStr) : null);
+      const ySliceFen = yDate && refMinute ? engine.cumUntilFen(inst.id, yDate, refMinute) : null;
+      const diffFen = todayFen !== null && ySliceFen !== null && ySliceFen > 0 ? todayFen - ySliceFen : null;
+      const diffPct = diffFen !== null && ySliceFen ? (diffFen / ySliceFen) * 100 : null;
       const barKeys = rt ? [...rt.bars.keys()].sort() : [];
       const chartBars = barKeys.slice(-15).map((m) => ({ minute: m, fen: rt!.bars.get(m)! }));
       const prevKey = prevMinute && rt?.bars.has(prevMinute) ? prevMinute : barKeys.filter((k) => !curMinute || k < curMinute).at(-1);
@@ -421,7 +432,7 @@ export default function MonitorPage() {
       else if (!quoteToday && quote) status = '今日无数据';
       else if (!quote) status = '无数据';
       else status = curMinute ? '等待分钟结束' : '已收盘';
-      return { inst, quote, quoteToday, est, confirmedPrev: confirmedPrev ?? null, chartBars, hasData, status };
+      return { inst, quote, quoteToday, est, confirmedPrev: confirmedPrev ?? null, chartBars, hasData, status, todayFen, yesterdayFen, diffFen, diffPct };
     });
     const filtered = list.filter((r) => {
       if (onlyOver && !(r.est !== null && r.est > engine.thresholdFen)) return false;
@@ -467,7 +478,6 @@ export default function MonitorPage() {
         </span>
         <span className="num text-xs text-ink-muted">上海时间 {clockNow.hhmm.slice(0, 2)}:{clockNow.hhmm.slice(2, 4)}:{clockNow.hhmmss.slice(4, 6)}</span>
         <div className="ml-auto flex items-center gap-2">
-          <a href="#" className="text-xs text-ink-muted underline-offset-2 hover:text-gold-deep hover:underline">← 返回监测页</a>
           <button onClick={testAlert} className="inline-flex h-8 items-center rounded-md border border-stone-300/80 bg-ivory-card px-3 text-[13px] text-ink-soft hover:border-gold hover:text-gold-deep">
             测试提醒
           </button>
@@ -591,6 +601,9 @@ export default function MonitorPage() {
               <tr className="bg-[#faf7f0] text-right text-xs text-ink-muted">
                 <th className="px-4 py-2.5 text-left font-normal">名称 / 代码</th>
                 <th className="px-3 py-2.5 font-normal">近 15 交易分钟（亿）</th>
+                <th className="px-3 py-2.5 font-normal">昨日成交</th>
+                <th className="px-3 py-2.5 font-normal">今日成交</th>
+                <th className="px-3 py-2.5 font-normal">差额（环比）</th>
                 <th className="px-3 py-2.5 font-normal">上分钟</th>
                 <th className="px-3 py-2.5 font-normal">本分钟 ↓</th>
                 <th className="px-3 py-2.5 font-normal">阈值进度</th>
@@ -614,6 +627,11 @@ export default function MonitorPage() {
                     </td>
                     <td className="px-3 py-2.5">
                       <MinuteBars bars={r.chartBars} color={c} />
+                    </td>
+                    <td className="hidden px-3 py-2.5 text-right text-ink-soft md:table-cell">{fmtYi(r.yesterdayFen)}</td>
+                    <td className="hidden px-3 py-2.5 text-right text-ink-soft md:table-cell">{fmtYi(r.todayFen)}</td>
+                    <td className={`hidden px-3 py-2.5 text-right md:table-cell ${r.diffFen !== null && r.diffFen > 0 ? 'text-up' : r.diffFen !== null && r.diffFen < 0 ? 'text-down' : 'text-ink-soft'}`}>
+                      {r.diffFen !== null ? `${r.diffFen > 0 ? '+' : ''}${fmtYi(r.diffFen)}${r.diffPct !== null ? ` · ${r.diffPct > 0 ? '+' : ''}${r.diffPct.toFixed(1)}%` : ''}` : '—'}
                     </td>
                     <td className="px-3 py-2.5 text-right text-ink-soft">{fmtYi(r.confirmedPrev)}</td>
                     <td className={`px-3 py-2.5 text-right ${over ? 'font-semibold text-up' : 'text-ink'}`}>
@@ -643,7 +661,7 @@ export default function MonitorPage() {
                 );
               })}
               {rows.length === 0 && (
-                <tr><td colSpan={7} className="px-4 py-8 text-center text-ink-muted">
+                <tr><td colSpan={10} className="px-4 py-8 text-center text-ink-muted">
                   {watch.length === 0 ? '监控列表为空，点击「添加指数 / ETF」加入标的' : '暂无匹配标的，可清除搜索或筛选'}
                 </td></tr>
               )}
@@ -651,7 +669,7 @@ export default function MonitorPage() {
           </table>
         </div>
         <footer className="border-t border-[#f0e9dc] px-4 py-2.5 text-xs text-ink-muted">
-          按单个标的自然分钟累计成交额排序 · 本分钟为盘中估算（快照当日累计做差，含 ≤{settings.intervalSec} 秒轮询间隙误差），分钟结束后以新浪 1 分钟线收盘确认值修正
+          按单个标的自然分钟累计成交额排序 · 本分钟为盘中估算（快照当日累计做差，含 ≤{settings.intervalSec} 秒轮询间隙误差），分钟结束后以新浪 1 分钟线收盘确认值修正 · 差额环比 = 今日截至最新时刻累计 − 昨日同一时刻累计（非与昨日全天直接相比）
         </footer>
       </section>
 
@@ -778,6 +796,17 @@ export default function MonitorPage() {
 }
 
 /* ---------- 近 15 分钟柱图（含当前未结束分钟） ---------- */
+
+/** 快照时刻 → 环比参照分钟：午休按上午收盘 11:29，收盘后按全天 14:59，交易中用所在分钟 */
+function refMinuteOfQuote(timeStr: string): string | null {
+  if (timeStr.length < 12) return null;
+  const hhmm = `${timeStr.slice(8, 10)}:${timeStr.slice(10, 12)}`;
+  const m = minuteStartFromTimeStr(timeStr);
+  if (m) return m;
+  if (hhmm >= '11:30' && hhmm <= '12:59') return '11:29';
+  if (hhmm > '14:59') return '14:59';
+  return null;
+}
 function MinuteBars({ bars, color }: { bars: { minute: string; fen: number }[]; color: string }) {
   if (bars.length === 0) return <span className="text-xs text-ink-muted">—</span>;
   const max = Math.max(...bars.map((b) => b.fen), 1);

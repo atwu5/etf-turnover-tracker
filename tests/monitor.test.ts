@@ -172,7 +172,7 @@ describe('验收：11:30 / 13:00 / 15:00 边界不串桶', () => {
     expect(e.runtime.get(ETF.id)!.bars.size).toBe(5);
   });
 
-  it('历史日期的分钟线不污染今日数据', () => {
+  it('历史日期的分钟线不污染今日数据，但进入跨日历史供环比', () => {
     const e = newEngine();
     e.ingestSnapshot(ETF.id, snap('10:24:30', 5e9), T(`${DAY}T10:24:30+08:00`));
     const mixed = [
@@ -183,6 +183,11 @@ describe('验收：11:30 / 13:00 / 15:00 边界不串桶', () => {
     const rt = e.runtime.get(ETF.id)!;
     expect(rt.bars.has('14:59')).toBe(false);
     expect(rt.bars.get('10:24')).toBe(1e8 * 100);
+    // 昨日数据进 history，可算昨日成交与环比切片
+    expect(e.prevTradeDate(ETF.id)).toBe('20261215');
+    expect(e.dayTotalFen(ETF.id, '20261215')).toBe(5e8 * 100);
+    expect(e.cumUntilFen(ETF.id, '20261215', '14:59')).toBe(5e8 * 100);
+    expect(e.cumUntilFen(ETF.id, '20261215', '09:30')).toBe(0);
   });
 });
 

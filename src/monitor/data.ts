@@ -47,7 +47,8 @@ interface RawMinuteBar {
  */
 export async function fetchMinuteBars(
   tcode: string,
-  datalen = 300,
+  // 560 根 ≈ 覆盖今日全部 + 昨日全天（每日 240 分钟），供昨日成交/环比列
+  datalen = 560,
   timeoutMs = 15000,
 ): Promise<BarInput[]> {
   const raw = await fetchSinaJsonp<RawMinuteBar[]>(
