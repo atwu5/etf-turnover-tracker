@@ -21,7 +21,7 @@ export interface Instrument {
   tcode: string;     // sz159915
   code: string;
   name: string;
-  market: '沪市' | '深市';
+  market: '沪市' | '深市' | '港股' | '美股' | '海外';
   kind: Kind;
 }
 

@@ -9,7 +9,7 @@ import type { Instrument } from './domain';
 interface PresetRow {
   code: string;
   name: string;
-  market: '沪市' | '深市';
+  market: Instrument['market'];
   kind: 'ETF' | '指数';
 }
 
@@ -37,6 +37,8 @@ const PRESET_ROWS: PresetRow[] = [
   { code: '000680', name: '科创综指', market: '沪市', kind: '指数' },
   { code: '399001', name: '深证成指', market: '深市', kind: '指数' },
   { code: '399006', name: '创业板指', market: '深市', kind: '指数' },
+  { code: 'HSTECH', name: '恒生科技', market: '港股', kind: '指数' },
+  { code: 'IXIC', name: '纳斯达克', market: '美股', kind: '指数' },
 ];
 
 /** 首次初始化写入监控名单的标的：18 个预设 ETF */
@@ -63,8 +65,14 @@ export const SEARCH_CANDIDATES: Instrument[] = [
 ];
 
 export function toInstrument(r: PresetRow): Instrument {
-  const prefix = r.market === '沪市' ? 'sh' : 'sz';
-  const ex = r.market === '沪市' ? 'SH' : 'SZ';
+  const P: Record<Instrument['market'], { t: string; ex: string }> = {
+    沪市: { t: 'sh', ex: 'SH' },
+    深市: { t: 'sz', ex: 'SZ' },
+    港股: { t: 'hk', ex: 'HK' },
+    美股: { t: 'us', ex: 'US' },
+    海外: { t: 'glb', ex: 'GLB' },
+  };
+  const { t: prefix, ex } = P[r.market];
   const kindTag = r.kind === '指数' ? 'IDX' : 'ETF';
   return {
     id: `${ex}:${kindTag}:${r.code}`,

@@ -21,10 +21,12 @@ import { fetchMinuteBars, fetchMonitorSnapshots, type MonitorSnapshot } from './
 import { fetchBreadth, type Breadth } from './breadth';
 import { fetchMarketTurnover, type MarketTurnover } from './market';
 import { SEARCH_CANDIDATES, SEED_INSTRUMENTS, TOP_INDICES, customInstrument } from './presets';
+import { GLOBAL_SNAPSHOT_INDICES, fetchGlobalIndices, type GlobalIndexQuote } from './global';
 import {
-  DEFAULT_SETTINGS, dedupeWatch, isSeeded, loadAlerts, loadBaselineState, loadDedupKeys,
-  loadSettings, loadWatch, markSeeded, saveAlerts, saveBaselineState, saveDedupKeys,
-  saveSettings, saveWatch, type MonitorSettings,
+  DEFAULT_SETTINGS, applyIndexPrefs, dedupeWatch, isSeeded, loadAlerts, loadBaselineState,
+  loadDedupKeys, loadIndexPrefs, loadSettings, loadWatch, markSeeded, saveAlerts,
+  saveBaselineState, saveDedupKeys, saveIndexPrefs, saveSettings, saveWatch,
+  type IndexPrefs, type MonitorSettings,
 } from './store';
 
 const PHASE_LABEL: Record<Phase, string> = {
@@ -34,10 +36,6 @@ const PHASE_LABEL: Record<Phase, string> = {
 function fmtYi(fen: number | null | undefined, digits = 2): string {
   if (fen === null || fen === undefined) return '—';
   return fenToYi(fen).toFixed(digits);
-}
-
-function fmtClockTime(t: string | null): string {
-  return t ? `${t.slice(8, 10)}:${t.slice(10, 12)}:${t.slice(12, 14)}` : '—';
 }
 
 export default function MonitorPage() {
@@ -113,6 +111,29 @@ export default function MonitorPage() {
     void tick();
     const timer = window.setInterval(() => void tick(), 60_000);
     return () => { alive = false; window.clearInterval(timer); };
+  }, []);
+
+  /* ---------- 全球指数快照（日经/韩综，Actions 采集静态 JSON）：60 秒刷新 ---------- */
+  const [globalFile, setGlobalFile] = useState<{ generatedAt: string; quotes: Record<string, GlobalIndexQuote> } | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const tick = async () => {
+      try {
+        const f = await fetchGlobalIndices();
+        if (alive) setGlobalFile(f);
+      } catch { /* 失败保留上一次成功值 */ }
+    };
+    void tick();
+    const timer = window.setInterval(() => void tick(), 60_000);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, []);
+
+  /* ---------- 指数显示/排序偏好 ---------- */
+  const [indexPrefs, setIndexPrefsState] = useState<IndexPrefs>(() => loadIndexPrefs());
+  const [idxMgrOpen, setIdxMgrOpen] = useState(false);
+  const setIndexPrefs = useCallback((p: IndexPrefs) => {
+    setIndexPrefsState(p);
+    saveIndexPrefs(p);
   }, []);
 
   const dueRef = useRef(0);
@@ -219,7 +240,7 @@ export default function MonitorPage() {
       // 分钟线：每 60 秒拉一轮（收盘确认 + 图表 + 断档回补），与快照互相独立
       if (now.getTime() - barsAtRef.current >= 60_000) {
         barsAtRef.current = now.getTime();
-        const pool = [...allInst];
+        const pool = allInst.filter((i) => /^(sh|sz)/.test(i.tcode)); // 港美/全球指数无新浪 A 股分钟线，跳过省请求
         const CONCURRENCY = 5;
         let cursor = 0;
         const workers = Array.from({ length: Math.min(CONCURRENCY, pool.length) }, async () => {
@@ -514,6 +535,57 @@ export default function MonitorPage() {
     : '正常';
   const actualInterval = `${settings.intervalSec} 秒（快照）· 60 秒（分钟线）`;
 
+  /* ---------- 顶部指数卡数据（引擎实时 + Actions 快照，统一结构） ---------- */
+  const indexCards: IndexCardData[] = [
+    ...TOP_INDICES.map((idx) => {
+      const rt = engine.runtime.get(idx.id);
+      const q = rt?.quote ?? null;
+      const closes = rt ? [...rt.closes.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([, c]) => c) : [];
+      const qt = q ? fmtQuoteTime(q.timeStr) : null;
+      const isCn = idx.market === '沪市' || idx.market === '深市';
+      return {
+        id: idx.id, name: idx.name, badge: idx.market,
+        price: q && isFinite(q.price) ? q.price : null,
+        prevClose: q?.prevClose ?? 0, pct: q?.pct ?? 0,
+        chg: q ? q.price - q.prevClose : 0,
+        timeText: qt ? (isCn ? qt.time : `${qt.date.slice(5)} ${qt.time}`.trim()) : null,
+        spark: closes.length >= 2 ? closes : null,
+        stat: null,
+      };
+    }),
+    ...GLOBAL_SNAPSHOT_INDICES.map((def) => {
+      const q = globalFile?.quotes[def.key] ?? null;
+      return {
+        id: def.id, name: def.name, badge: def.market,
+        price: q ? q.price : null,
+        prevClose: q?.prevClose ?? 0, pct: q?.pct ?? 0, chg: q?.chg ?? 0,
+        timeText: q ? q.time || null : null,
+        spark: null,
+        stat: q && isFinite(q.open) && q.open > 0 ? { open: q.open, high: q.high, low: q.low } : null,
+      };
+    }),
+  ];
+  const visibleIndexCards = applyIndexPrefs(indexCards, indexPrefs);
+  const indexGenText = globalFile?.generatedAt ? globalFile.generatedAt.slice(11, 19) : null;
+  const hiddenIndexCount = indexPrefs.hidden.length;
+  // 管理列表：可见在前（当前顺序），隐藏的追加在后
+  const mgmtIndexCards = [...visibleIndexCards, ...indexCards.filter((c) => indexPrefs.hidden.includes(c.id))];
+  const moveIndexCard = (id: string, dir: -1 | 1) => {
+    const ids = mgmtIndexCards.map((c) => c.id);
+    const i = ids.indexOf(id);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= ids.length) return;
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    setIndexPrefs({ order: ids, hidden: indexPrefs.hidden });
+  };
+  const toggleIndexCard = (id: string) => {
+    const hidden = indexPrefs.hidden.includes(id)
+      ? indexPrefs.hidden.filter((h) => h !== id)
+      : [...indexPrefs.hidden, id];
+    const order = indexPrefs.order.includes(id) ? indexPrefs.order : [...indexPrefs.order, id];
+    setIndexPrefs({ order, hidden });
+  };
+
   return (
     <div className="mx-auto max-w-[1560px] px-3 pb-10 pt-4 sm:px-5">
       {/* 顶栏 */}
@@ -535,36 +607,27 @@ export default function MonitorPage() {
       </header>
       <div className="hairline-gold mt-3" />
 
-      {/* 顶部指数（仅行情展示，不参与预警） */}
-      <div className="mt-4 grid grid-cols-2 gap-3 md:grid-cols-4">
-        {TOP_INDICES.map((idx) => {
-          const rt = engine.runtime.get(idx.id);
-          const q = rt?.quote;
-          const up = (q?.price ?? 0) >= (q?.prevClose ?? 1);
-          const color = !q ? 'text-ink-muted' : up ? 'text-up' : 'text-down';
-          const closes = rt ? [...rt.closes.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)) : [];
-          const line = miniLine(closes.map(([, c]) => c));
-          return (
-            <article key={idx.id} className="relative overflow-hidden rounded-2xl border border-gold-hair/60 bg-ivory-card p-4 shadow-card">
-              <b className="text-[14px] text-ink">{idx.name}</b>
-              <span className="ml-1.5 text-xs text-ink-muted">{idx.code}</span>
-              <div className={`num mt-1.5 text-[22px] font-semibold leading-none ${color}`}>
-                {q ? q.price.toFixed(2) : '—'}
-                {q && (
-                  <span className="ml-2 text-[12px] font-normal">
-                    {up ? '+' : ''}{(q.price - q.prevClose).toFixed(2)} · {up ? '+' : ''}{q.pct.toFixed(2)}%
-                  </span>
-                )}
-              </div>
-              {q && <div className="mt-0.5 text-[11px] text-ink-muted">行情时间 {fmtClockTime(q.timeStr)}</div>}
-              {line && <svg viewBox="0 0 120 40" className="absolute bottom-3 right-3 w-[38%]" preserveAspectRatio="none">
-                <polyline points={line} fill="none" stroke={up ? '#b3403a' : '#1f7a58'} strokeWidth="2" />
-              </svg>}
-              {!q && <div className="mt-3 text-xs text-ink-muted">等待行情…</div>}
-            </article>
-          );
-        })}
-      </div>
+      {/* 顶部指数（单行横向滚动，可拖动/滑动查看更多；显示与顺序在「指数设置」调整） */}
+      <section className="mt-4">
+        <div className="mb-1.5 flex items-center justify-between">
+          <h2 className="font-serif text-[15px] font-bold text-ink">
+            全球指数
+            <span className="ml-2 text-[11px] font-normal text-ink-muted">恒生科技/纳指为腾讯实时 · 日经/韩综为定时采集快照（收盘后定格）</span>
+          </h2>
+          <button
+            onClick={() => setIdxMgrOpen(true)}
+            className="inline-flex h-7 shrink-0 items-center rounded-md border border-stone-300/80 bg-ivory-card px-2.5 text-xs text-ink-soft hover:border-gold hover:text-gold-deep"
+            title="调整指数显示/隐藏与排序"
+          >
+            ⚙ 指数设置{hiddenIndexCount > 0 ? `（已隐藏 ${hiddenIndexCount}）` : ''}
+          </button>
+        </div>
+        <div className="flex snap-x gap-2.5 overflow-x-auto pb-1.5">
+          {visibleIndexCards.map((card) => (
+            <IndexCardView key={card.id} card={card} genText={indexGenText} />
+          ))}
+        </div>
+      </section>
 
       {/* 市场概况：全A涨跌家数 + 大盘成交额较昨日（60 秒刷新，失败保留旧值） */}
       <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-4">
@@ -895,6 +958,50 @@ export default function MonitorPage() {
         </div>
       )}
 
+      {/* 指数设置弹窗 */}
+      {idxMgrOpen && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#21190455] p-4" onClick={() => setIdxMgrOpen(false)}>
+          <div className="w-full max-w-md rounded-2xl border border-gold-hair bg-ivory-card p-5 shadow-lift" onClick={(e) => e.stopPropagation()}>
+            <h2 className="font-serif text-[16px] font-bold text-ink">指数卡显示与排序</h2>
+            <p className="mt-1 text-xs text-ink-muted">勾选控制显示/隐藏，↑↓ 调整显示顺序；保存在本机浏览器。</p>
+            <div className="mt-2.5 max-h-72 overflow-y-auto rounded-lg border border-[#f0e9dc]">
+              {mgmtIndexCards.map((c, i) => (
+                <div key={c.id} className="flex items-center justify-between border-b border-[#f0e9dc] px-3 py-2 last:border-0">
+                  <label className="flex cursor-pointer items-center gap-2 text-[13px]">
+                    <input
+                      type="checkbox" checked={!indexPrefs.hidden.includes(c.id)}
+                      onChange={() => toggleIndexCard(c.id)}
+                      className="h-3.5 w-3.5 rounded border-stone-300 accent-[#b08d57]"
+                    />
+                    <b className="text-ink">{c.name}</b>
+                    <span className="text-xs text-ink-muted">{c.badge}</span>
+                  </label>
+                  <span className="flex items-center gap-1">
+                    <button
+                      onClick={() => moveIndexCard(c.id, -1)} disabled={i === 0}
+                      className="rounded border border-stone-300/80 px-2 py-0.5 text-xs text-ink-soft hover:border-gold hover:text-gold-deep disabled:opacity-30"
+                      aria-label={`上移 ${c.name}`}
+                    >↑</button>
+                    <button
+                      onClick={() => moveIndexCard(c.id, 1)} disabled={i === mgmtIndexCards.length - 1}
+                      className="rounded border border-stone-300/80 px-2 py-0.5 text-xs text-ink-soft hover:border-gold hover:text-gold-deep disabled:opacity-30"
+                      aria-label={`下移 ${c.name}`}
+                    >↓</button>
+                  </span>
+                </div>
+              ))}
+            </div>
+            <div className="mt-3 flex justify-end gap-2">
+              <button
+                onClick={() => setIndexPrefs({ order: [], hidden: [] })}
+                className="rounded-md border border-stone-300/80 px-3 py-1.5 text-[13px] text-ink-soft hover:border-gold"
+              >恢复默认</button>
+              <button onClick={() => setIdxMgrOpen(false)} className="bg-gold-grad rounded-md px-4 py-1.5 text-[13px] font-medium text-white">完成</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 页内弹窗 */}
       {toast && (
         <div role="alert" className="fixed right-4 top-16 z-50 max-w-[92%] whitespace-pre-line rounded-xl border-l-4 border-[#ff7663] bg-[#342d21] px-5 py-4 text-[13px] leading-relaxed text-white shadow-lift">
@@ -932,6 +1039,75 @@ function MinuteBars({ bars, color }: { bars: { minute: string; fen: number }[]; 
         );
       })}
     </svg>
+  );
+}
+
+/** 腾讯快照时间 → 日期 + HH:mm:ss；兼容 yyyyMMddHHmmss 与 yyyy[-/]MM[-/]dd HH:mm:ss */
+function fmtQuoteTime(t: string): { date: string; time: string } | null {
+  const m = t.match(/^(\d{4})[-/](\d{2})[-/](\d{2})(?: (\d{2}:\d{2}:\d{2}))?$/);
+  if (m) return { date: `${m[1]}-${m[2]}-${m[3]}`, time: m[4] ?? '' };
+  if (/^\d{14}$/.test(t)) {
+    return {
+      date: `${t.slice(0, 4)}-${t.slice(4, 6)}-${t.slice(6, 8)}`,
+      time: `${t.slice(8, 10)}:${t.slice(10, 12)}:${t.slice(12, 14)}`,
+    };
+  }
+  return null;
+}
+
+/* ---------- 顶部指数卡 ---------- */
+
+export interface IndexCardData {
+  id: string;
+  name: string;
+  badge: string; // 市场（沪市/深市/港股/美股/日本/韩国）
+  price: number | null;
+  prevClose: number;
+  pct: number;
+  chg: number;
+  timeText: string | null;
+  spark: number[] | null;
+  stat: { open: number; high: number; low: number } | null;
+}
+
+function IndexCardView({ card, genText }: { card: IndexCardData; genText: string | null }) {
+  const has = card.price !== null && isFinite(card.price) && card.prevClose > 0;
+  const up = has ? (card.price as number) >= card.prevClose : true;
+  const color = !has ? 'text-ink-muted' : up ? 'text-up' : 'text-down';
+  const line = card.spark ? miniLine(card.spark) : null;
+  const f2 = (v: number) => (isFinite(v) ? v.toFixed(2) : '—');
+  return (
+    <article className="relative h-[118px] w-[178px] shrink-0 snap-start overflow-hidden rounded-2xl border border-gold-hair/60 bg-ivory-card p-3 shadow-card">
+      <div className="flex items-baseline gap-1">
+        <b className="whitespace-nowrap text-[13.5px] text-ink">{card.name}</b>
+        <span className="rounded bg-[#faf4e7] px-1.5 py-0.5 text-[10px] text-ink-muted">{card.badge}</span>
+      </div>
+      <div className={`num mt-1.5 whitespace-nowrap text-[19px] font-semibold leading-none ${color}`}>
+        {has ? (card.price as number).toFixed(2) : '—'}
+        {has && (
+          <span className="ml-1 whitespace-nowrap text-[11px] font-normal">
+            {up ? '+' : ''}{f2(card.chg)} · {up ? '+' : ''}{card.pct.toFixed(2)}%
+          </span>
+        )}
+      </div>
+      <div className="num mt-1.5 text-[10px] text-ink-muted">
+        {!has
+          ? (genText ? `等待采集…（上次 ${genText}）` : '等待数据…')
+          : (card.timeText ? `行情 ${card.timeText}` : '')}
+      </div>
+      {line && (
+        <svg viewBox="0 0 120 40" className="absolute bottom-2.5 right-3 h-[46px] w-[44%]" preserveAspectRatio="none">
+          <polyline points={line} fill="none" stroke={up ? '#b3403a' : '#1f7a58'} strokeWidth="2" />
+        </svg>
+      )}
+      {!line && card.stat && (
+        <div className="num absolute bottom-2.5 right-3.5 space-y-0.5 text-right text-[10px] leading-tight text-ink-muted">
+          <div>开 {f2(card.stat.open)}</div>
+          <div>高 {f2(card.stat.high)}</div>
+          <div>低 {f2(card.stat.low)}</div>
+        </div>
+      )}
+    </article>
   );
 }
 

@@ -1,0 +1,38 @@
+name: Update global indices
+
+# 日经/韩综为浏览器端不可直连源（新浪 Referer 限制），由 Actions 服务端采集新浪
+# 全球指数写入 public/data/global-indices.json 提交；push 会连带触发 Pages 部署。
+# 北京时间交易日 08:50–15:00 每 10 分钟一次（日经/韩综 14:30 左右收盘，其后数据定格）。
+on:
+  schedule:
+    - cron: '*/10 0-7 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: global-indices
+  cancel-in-progress: true
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Collect
+        run: node scripts/update-global-indices.cjs
+      - name: Commit if changed
+        run: |
+          if git diff --quiet public/data/global-indices.json; then
+            echo "no change, skip commit"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add public/data/global-indices.json
+            git commit -m "chore: 全球指数快照 $(date -u +%FT%TZ)"
+            git push
+          fi

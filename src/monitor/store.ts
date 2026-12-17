@@ -121,6 +121,46 @@ export function saveBaselineState(state: BaselineState): void {
   writeJson(STATE_KEY, state);
 }
 
+/* ---------- 顶部指数显示/排序偏好 ---------- */
+
+const INDEXPREFS_KEY = 'mon_v1_indexprefs';
+
+export interface IndexPrefs {
+  /** 显示顺序（按 id；缺失的 id 追加在末尾） */
+  order: string[];
+  /** 隐藏的 id */
+  hidden: string[];
+}
+
+export function loadIndexPrefs(): IndexPrefs {
+  const p = readJson<Partial<IndexPrefs>>(INDEXPREFS_KEY);
+  return {
+    order: p?.order && Array.isArray(p.order) ? p.order.filter((x) => typeof x === 'string') : [],
+    hidden: p?.hidden && Array.isArray(p.hidden) ? p.hidden.filter((x) => typeof x === 'string') : [],
+  };
+}
+
+export function saveIndexPrefs(p: IndexPrefs): void {
+  writeJson(INDEXPREFS_KEY, p);
+}
+
+/** 应用顺序与隐藏规则（纯函数，供 UI 与测试共用） */
+export function applyIndexPrefs<T extends { id: string }>(list: readonly T[], prefs: IndexPrefs): T[] {
+  const byId = new Map(list.map((x) => [x.id, x]));
+  const out: T[] = [];
+  const seen = new Set<string>();
+  for (const id of prefs.order) {
+    const x = byId.get(id);
+    if (x && !seen.has(id)) {
+      out.push(x);
+      seen.add(id);
+    }
+  }
+  for (const x of list) if (!seen.has(x.id)) out.push(x);
+  const hidden = new Set(prefs.hidden);
+  return out.filter((x) => !hidden.has(x.id));
+}
+
 function validInst(x: Instrument): boolean {
   return (
     x && typeof x.id === 'string' && typeof x.tcode === 'string' &&
