@@ -24,15 +24,17 @@ jobs:
         with:
           node-version: 20
       - name: Collect
-        run: node scripts/update-global-indices.cjs
+        run: |
+          node scripts/update-global-indices.cjs
+          node scripts/update-market-flow.cjs
       - name: Commit if changed
         run: |
-          if git diff --quiet public/data/global-indices.json; then
+          git add public/data/global-indices.json public/data/market-flow.json
+          if git diff --cached --quiet; then
             echo "no change, skip commit"
           else
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add public/data/global-indices.json
-            git commit -m "chore: 全球指数快照 $(date -u +%FT%TZ)"
+            git commit -m "chore: 数据快照（全球指数+大盘资金流） $(date -u +%FT%TZ)"
             git push
           fi

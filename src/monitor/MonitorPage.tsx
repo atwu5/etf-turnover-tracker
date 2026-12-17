@@ -20,6 +20,7 @@ import {
 import { fetchMinuteBars, fetchMonitorSnapshots, type MonitorSnapshot } from './data';
 import { fetchBreadth, type Breadth } from './breadth';
 import { fetchMarketTurnover, type MarketTurnover } from './market';
+import { fetchMarketFlow, flowScale, type FlowDay } from './flow';
 import { SEARCH_CANDIDATES, SEED_INSTRUMENTS, TOP_INDICES, customInstrument } from './presets';
 import { GLOBAL_SNAPSHOT_INDICES, fetchGlobalIndices, type GlobalIndexQuote } from './global';
 import {
@@ -110,6 +111,21 @@ export default function MonitorPage() {
     };
     void tick();
     const timer = window.setInterval(() => void tick(), 60_000);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, []);
+
+  /* ---------- 大盘资金流历史（近 1 月成交额+主力净流入，Actions 采集静态 JSON）：10 分钟刷新 ---------- */
+  const [flow, setFlow] = useState<{ generatedAt: string; days: FlowDay[] } | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const tick = async () => {
+      try {
+        const f = await fetchMarketFlow();
+        if (alive) setFlow(f);
+      } catch { /* 失败保留上一次成功值 */ }
+    };
+    void tick();
+    const timer = window.setInterval(() => void tick(), 600_000);
     return () => { alive = false; window.clearInterval(timer); };
   }, []);
 
@@ -629,8 +645,8 @@ export default function MonitorPage() {
         </div>
       </section>
 
-      {/* 市场概况：全A涨跌家数 + 大盘成交额较昨日（60 秒刷新，失败保留旧值） */}
-      <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-4">
+      {/* 市场概况：全A涨跌家数 + 大盘成交额（含较昨日同期） */}
+      <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-3">
         <article className="rounded-2xl border border-gold-hair/60 bg-ivory-card p-4 shadow-card">
           <b className="text-[13px] text-ink">全A上涨家数</b>
           <span className="ml-1.5 text-[11px] text-ink-muted">沪深京</span>
@@ -651,35 +667,45 @@ export default function MonitorPage() {
             {breadth ? `平/停牌 ${breadth.flat} 只` : '等待采集…'}
           </div>
         </article>
-        <article className="rounded-2xl border border-gold-hair/60 bg-ivory-card p-4 shadow-card">
+        <article className="col-span-2 rounded-2xl border border-gold-hair/60 bg-ivory-card p-4 shadow-card md:col-span-1">
           <b className="text-[13px] text-ink">大盘成交额</b>
           <span className="ml-1.5 text-[11px] text-ink-muted">沪+深</span>
           <div className="num mt-1.5 text-[22px] font-semibold leading-none text-ink">
             {turnover ? (turnover.todayYi >= 10000 ? `${(turnover.todayYi / 10000).toFixed(2)}万亿` : `${turnover.todayYi.toFixed(0)}亿`) : '—'}
+            {(() => {
+              const prevYi = turnover?.prevYi ?? null;
+              if (turnover == null || prevYi == null || prevYi <= 0) return null;
+              const delta = turnover.todayYi - prevYi;
+              const pct = (delta / prevYi) * 100;
+              const fmt = (v: number) => (Math.abs(v) >= 1000 || Math.abs(v) % 1 === 0 ? Math.abs(v).toFixed(0) : Math.abs(v).toFixed(1));
+              const up = delta >= 0;
+              return (
+                <span className={`ml-2 text-[13px] font-normal ${up ? 'text-up' : 'text-down'}`}>
+                  较昨日同期 {up ? '+' : '−'}{fmt(delta)}亿（{up ? '+' : '−'}{Math.abs(pct).toFixed(1)}%）
+                </span>
+              );
+            })()}
           </div>
-          <div className="mt-0.5 text-[11px] text-ink-muted">今日累计</div>
-        </article>
-        <article className="rounded-2xl border border-gold-hair/60 bg-ivory-card p-4 shadow-card">
-          <b className="text-[13px] text-ink">较昨日同期</b>
-          <span className="ml-1.5 text-[11px] text-ink-muted">同口径</span>
-          {(() => {
-            const { todayYi, prevYi } = turnover ?? { todayYi: null, prevYi: null };
-            if (todayYi == null) return <div className="num mt-1.5 text-[22px] font-semibold leading-none text-ink-muted">—</div>;
-            if (prevYi == null || prevYi <= 0) return <div className="num mt-1.5 text-[22px] font-semibold leading-none text-ink-muted">—</div>;
-            const delta = todayYi - prevYi;
-            const pct = (delta / prevYi) * 100;
-            const fmt = (v: number) => (Math.abs(v) >= 1000 || Math.abs(v) % 1 === 0 ? Math.abs(v).toFixed(0) : Math.abs(v).toFixed(1));
-            const up = delta >= 0;
-            return (
-              <div className={`num mt-1.5 text-[22px] font-semibold leading-none ${up ? 'text-up' : 'text-down'}`}>
-                {up ? '+' : '−'}{fmt(delta)}亿
-                <span className="ml-2 text-[12px] font-normal">{up ? '+' : '−'}{Math.abs(pct).toFixed(1)}%</span>
-              </div>
-            );
-          })()}
           <div className="mt-0.5 text-[11px] text-ink-muted">收盘后为较昨日全天</div>
         </article>
       </div>
+
+      {/* 大盘资金流：近 1 月成交额（上）+ 主力净流入（下），Actions 采集静态 JSON */}
+      <section className="mt-3 rounded-2xl border border-gold-hair/60 bg-ivory-card p-4 shadow-card">
+        <div className="flex items-center justify-between">
+          <h2 className="font-serif text-[16px] font-bold text-ink">大盘资金 · 近 1 月</h2>
+          <span className="num text-[11px] text-ink-muted">
+            {flow ? `采集 ${flow.generatedAt.slice(5, 16)} · 成交额口径 沪+深综指 · 主力口径 沪+深成指` : '等待采集…'}
+          </span>
+        </div>
+        {flow && flow.days.length >= 2 ? (
+          <FlowChart days={flow.days} />
+        ) : (
+          <p className="py-6 text-center text-xs text-ink-muted">
+            等待 Actions 首次采集（交易日盘中约每 10 分钟更新；首次部署后需手动触发一次工作流）
+          </p>
+        )}
+      </section>
 
       {/* 刷新控制 */}
       <div className="mt-3 flex flex-wrap items-center gap-2.5 rounded-xl border border-gold-hair/60 bg-ivory-card px-4 py-3 shadow-card">
@@ -1106,6 +1132,90 @@ function IndexCardView({ card, genText }: { card: IndexCardData; genText: string
         </div>
       ) : null}
     </article>
+  );
+}
+
+/* ---------- 大盘资金流图（上：近 1 月日成交额；下：主力净流入，悬停看当日明细） ---------- */
+
+function FlowChart({ days }: { days: FlowDay[] }) {
+  const [hover, setHover] = useState<number | null>(null);
+  const recent = days.slice(-22);
+  const { maxTurnover, maxFlow } = flowScale(recent);
+  const n = recent.length;
+  const W = 1000;
+  const gap = n > 12 ? 6 : 10;
+  const bw = (W - (n + 1) * gap) / n;
+  const fmtYi = (v: number) => v.toFixed(0);
+  const hovered = hover !== null ? recent[hover] : null;
+  // 悬停点的横向位置（百分比，供 tooltip 定位）
+  const tipLeft = hover !== null ? ((gap + hover * (bw + gap)) + bw / 2) / W * 100 : 0;
+  return (
+    <div className="relative mt-2" onMouseLeave={() => setHover(null)}>
+      {/* 上：成交额 */}
+      <div className="flex items-center gap-2">
+        <small className="w-[86px] shrink-0 text-[11px] text-ink-muted">成交总额（亿）</small>
+        <svg viewBox={`0 0 ${W} 60`} className="h-[60px] w-full" preserveAspectRatio="none">
+          {recent.map((d, i) => {
+            const h = Math.max(2, (d.turnoverYi / maxTurnover) * 58);
+            const x = gap + i * (bw + gap);
+            return (
+              <rect
+                key={d.date} x={x} y={60 - h} width={bw} height={h} rx={2}
+                fill="#b08d57" opacity={hover === null || hover === i ? 1 : 0.35}
+                onMouseEnter={() => setHover(i)}
+              >
+                <title>{`${d.date} 成交 ${fmtYi(d.turnoverYi)} 亿`}</title>
+              </rect>
+            );
+          })}
+        </svg>
+      </div>
+      {/* 下：主力净流入（零轴上下柱） */}
+      <div className="mt-1 flex items-center gap-2">
+        <small className="w-[86px] shrink-0 text-[11px] text-ink-muted">主力净流入（亿）</small>
+        <svg viewBox={`0 0 ${W} 44`} className="h-[44px] w-full" preserveAspectRatio="none">
+          <line x1={0} y1={22} x2={W} y2={22} stroke="#e5ddcb" strokeWidth={1} />
+          {recent.map((d, i) => {
+            const v = d.mainNetYi;
+            if (v === null) return null;
+            const h = Math.max(2, (Math.abs(v) / maxFlow) * 20);
+            const x = gap + i * (bw + gap);
+            const up = v >= 0;
+            return (
+              <rect
+                key={d.date} x={x} y={up ? 22 - h : 22} width={bw} height={h} rx={2}
+                fill={up ? '#b3403a' : '#1f7a58'} opacity={hover === null || hover === i ? 1 : 0.35}
+                onMouseEnter={() => setHover(i)}
+              >
+                <title>{`${d.date} 主力净流入 ${up ? '+' : ''}${fmtYi(v)} 亿`}</title>
+              </rect>
+            );
+          })}
+        </svg>
+      </div>
+      {/* 悬停明细 */}
+      <div className="num mt-1 h-[16px] px-[98px] text-[11px] text-ink-soft">
+        {hovered ? (
+          <span>
+            <b className="text-ink">{hovered.date}</b>
+            {' '}成交 {fmtYi(hovered.turnoverYi)} 亿
+            {' '}主力净流入 {hovered.mainNetYi === null ? '—' : `${hovered.mainNetYi >= 0 ? '+' : ''}${fmtYi(hovered.mainNetYi)} 亿`}
+          </span>
+        ) : (
+          <span className="text-ink-muted">鼠标悬停柱形查看当日成交额与主力净流入</span>
+        )}
+      </div>
+      {hovered && (
+        <div
+          className="pointer-events-none absolute -top-1 z-10 -translate-x-1/2 whitespace-nowrap rounded-lg border border-gold-hair bg-[#342d21] px-2.5 py-1.5 text-[11px] leading-tight text-white shadow-lift"
+          style={{ left: `${Math.min(92, Math.max(8, tipLeft))}%` }}
+        >
+          <b>{hovered.date}</b><br />
+          成交 {fmtYi(hovered.turnoverYi)} 亿<br />
+          主力净流入 {hovered.mainNetYi === null ? '—' : `${hovered.mainNetYi >= 0 ? '+' : ''}${fmtYi(hovered.mainNetYi)} 亿`}
+        </div>
+      )}
+    </div>
   );
 }
 
