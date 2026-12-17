@@ -1078,35 +1078,33 @@ function IndexCardView({ card, genText }: { card: IndexCardData; genText: string
   const f2 = (v: number) => (isFinite(v) ? v.toFixed(2) : '—');
   return (
     <article className="relative h-[118px] w-[178px] shrink-0 snap-start overflow-hidden rounded-2xl border border-gold-hair/60 bg-ivory-card p-3 shadow-card">
-      <div className="flex items-baseline gap-1">
+      {/* 第一行：名称 + 行情时间 */}
+      <div className="flex items-baseline justify-between gap-1">
         <b className="whitespace-nowrap text-[13.5px] text-ink">{card.name}</b>
-        <span className="rounded bg-[#faf4e7] px-1.5 py-0.5 text-[10px] text-ink-muted">{card.badge}</span>
+        <span className="num whitespace-nowrap text-[9.5px] text-ink-muted">
+          {!has ? (genText ? `采集 ${genText}` : '等待…') : card.timeText ? card.timeText : ''}
+        </span>
       </div>
-      <div className={`num mt-1.5 whitespace-nowrap text-[19px] font-semibold leading-none ${color}`}>
+      {/* 第二行：价格 */}
+      <div className={`num mt-1.5 whitespace-nowrap text-[20px] font-semibold leading-none ${color}`}>
         {has ? (card.price as number).toFixed(2) : '—'}
-        {has && (
-          <span className="ml-1 whitespace-nowrap text-[11px] font-normal">
-            {up ? '+' : ''}{f2(card.chg)} · {up ? '+' : ''}{card.pct.toFixed(2)}%
-          </span>
-        )}
       </div>
-      <div className="num mt-1.5 text-[10px] text-ink-muted">
-        {!has
-          ? (genText ? `等待采集…（上次 ${genText}）` : '等待数据…')
-          : (card.timeText ? `行情 ${card.timeText}` : '')}
+      {/* 第三行：涨跌额 · 涨跌幅 */}
+      <div className={`num mt-1 whitespace-nowrap text-[11.5px] leading-none ${color}`}>
+        {has ? `${up ? '+' : ''}${f2(card.chg)} · ${up ? '+' : ''}${card.pct.toFixed(2)}%` : '—'}
       </div>
-      {line && (
-        <svg viewBox="0 0 120 40" className="absolute bottom-2.5 right-3 h-[46px] w-[44%]" preserveAspectRatio="none">
+      {/* 第四行：分时走势全宽置底；无分钟线的快照指数用 开/高/低 */}
+      {line ? (
+        <svg viewBox="0 0 120 40" className="absolute bottom-2 left-3 h-[32px] w-[calc(100%-24px)]" preserveAspectRatio="none">
           <polyline points={line} fill="none" stroke={up ? '#b3403a' : '#1f7a58'} strokeWidth="2" />
         </svg>
-      )}
-      {!line && card.stat && (
-        <div className="num absolute bottom-2.5 right-3.5 space-y-0.5 text-right text-[10px] leading-tight text-ink-muted">
-          <div>开 {f2(card.stat.open)}</div>
-          <div>高 {f2(card.stat.high)}</div>
-          <div>低 {f2(card.stat.low)}</div>
+      ) : card.stat ? (
+        <div className="num absolute bottom-2 left-3 right-3 flex justify-between text-[9.5px] leading-none text-ink-muted">
+          <span>开 {f2(card.stat.open)}</span>
+          <span>高 {f2(card.stat.high)}</span>
+          <span>低 {f2(card.stat.low)}</span>
         </div>
-      )}
+      ) : null}
     </article>
   );
 }
