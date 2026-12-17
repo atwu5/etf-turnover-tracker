@@ -18,6 +18,8 @@ import {
   type AlertRecord, type Instrument, type Phase,
 } from './domain';
 import { fetchMinuteBars, fetchMonitorSnapshots, type MonitorSnapshot } from './data';
+import { fetchBreadth, type Breadth } from './breadth';
+import { fetchMarketTurnover, type MarketTurnover } from './market';
 import { SEARCH_CANDIDATES, SEED_INSTRUMENTS, TOP_INDICES, customInstrument } from './presets';
 import {
   DEFAULT_SETTINGS, dedupeWatch, isSeeded, loadAlerts, loadBaselineState, loadDedupKeys,
@@ -89,8 +91,29 @@ export default function MonitorPage() {
   const [thresholdMsg, setThresholdMsg] = useState('');
   const [intervalMsg, setIntervalMsg] = useState('');
   const [notifState, setNotifState] = useState<string>(
+
     typeof Notification !== 'undefined' && Notification.permission === 'granted' ? '已授权' : '未开启',
   );
+
+  /* ---------- 市场概况行（涨跌家数 + 大盘成交额较昨日）：独立 60 秒刷新 ---------- */
+  const [breadth, setBreadth] = useState<Breadth | null>(null);
+  const [turnover, setTurnover] = useState<MarketTurnover | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const tick = async () => {
+      const [b, t] = await Promise.all([
+        fetchBreadth().catch(() => null),
+        fetchMarketTurnover(),
+      ]);
+      if (!alive) return;
+      // 拉取失败保留上一次成功值（b/t 为 null 时不覆盖）
+      if (b) setBreadth(b);
+      if (t) setTurnover(t);
+    };
+    void tick();
+    const timer = window.setInterval(() => void tick(), 60_000);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, []);
 
   const dueRef = useRef(0);
   const barsAtRef = useRef(0);
@@ -541,6 +564,58 @@ export default function MonitorPage() {
             </article>
           );
         })}
+      </div>
+
+      {/* 市场概况：全A涨跌家数 + 大盘成交额较昨日（60 秒刷新，失败保留旧值） */}
+      <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-4">
+        <article className="rounded-2xl border border-gold-hair/60 bg-ivory-card p-4 shadow-card">
+          <b className="text-[13px] text-ink">全A上涨家数</b>
+          <span className="ml-1.5 text-[11px] text-ink-muted">沪深京</span>
+          <div className="num mt-1.5 text-[22px] font-semibold leading-none text-up">
+            {breadth ? breadth.up : '—'}
+          </div>
+          <div className="mt-0.5 text-[11px] text-ink-muted">
+            {breadth ? `共 ${breadth.total} 只 · ${breadth.ts}` : '等待采集…'}
+          </div>
+        </article>
+        <article className="rounded-2xl border border-gold-hair/60 bg-ivory-card p-4 shadow-card">
+          <b className="text-[13px] text-ink">全A下跌家数</b>
+          <span className="ml-1.5 text-[11px] text-ink-muted">沪深京</span>
+          <div className="num mt-1.5 text-[22px] font-semibold leading-none text-down">
+            {breadth ? breadth.down : '—'}
+          </div>
+          <div className="mt-0.5 text-[11px] text-ink-muted">
+            {breadth ? `平/停牌 ${breadth.flat} 只` : '等待采集…'}
+          </div>
+        </article>
+        <article className="rounded-2xl border border-gold-hair/60 bg-ivory-card p-4 shadow-card">
+          <b className="text-[13px] text-ink">大盘成交额</b>
+          <span className="ml-1.5 text-[11px] text-ink-muted">沪+深</span>
+          <div className="num mt-1.5 text-[22px] font-semibold leading-none text-ink">
+            {turnover ? (turnover.todayYi >= 10000 ? `${(turnover.todayYi / 10000).toFixed(2)}万亿` : `${turnover.todayYi.toFixed(0)}亿`) : '—'}
+          </div>
+          <div className="mt-0.5 text-[11px] text-ink-muted">今日累计</div>
+        </article>
+        <article className="rounded-2xl border border-gold-hair/60 bg-ivory-card p-4 shadow-card">
+          <b className="text-[13px] text-ink">较昨日同期</b>
+          <span className="ml-1.5 text-[11px] text-ink-muted">同口径</span>
+          {(() => {
+            const { todayYi, prevYi } = turnover ?? { todayYi: null, prevYi: null };
+            if (todayYi == null) return <div className="num mt-1.5 text-[22px] font-semibold leading-none text-ink-muted">—</div>;
+            if (prevYi == null || prevYi <= 0) return <div className="num mt-1.5 text-[22px] font-semibold leading-none text-ink-muted">—</div>;
+            const delta = todayYi - prevYi;
+            const pct = (delta / prevYi) * 100;
+            const fmt = (v: number) => (Math.abs(v) >= 1000 || Math.abs(v) % 1 === 0 ? Math.abs(v).toFixed(0) : Math.abs(v).toFixed(1));
+            const up = delta >= 0;
+            return (
+              <div className={`num mt-1.5 text-[22px] font-semibold leading-none ${up ? 'text-up' : 'text-down'}`}>
+                {up ? '+' : '−'}{fmt(delta)}亿
+                <span className="ml-2 text-[12px] font-normal">{up ? '+' : '−'}{Math.abs(pct).toFixed(1)}%</span>
+              </div>
+            );
+          })()}
+          <div className="mt-0.5 text-[11px] text-ink-muted">收盘后为较昨日全天</div>
+        </article>
       </div>
 
       {/* 刷新控制 */}
