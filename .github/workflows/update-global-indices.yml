@@ -23,10 +23,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - name: Collect
-        run: |
-          node scripts/update-global-indices.cjs
-          node scripts/update-market-flow.cjs
+      - name: Collect global indices
+        run: node scripts/update-global-indices.cjs
+      - name: Collect market flow
+        run: node scripts/update-market-flow.cjs
       - name: Commit if changed
         run: |
           git add public/data/global-indices.json public/data/market-flow.json

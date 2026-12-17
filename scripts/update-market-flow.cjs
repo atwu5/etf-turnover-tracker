@@ -16,17 +16,29 @@ const https = require('node:https');
 const OUT = path.join(__dirname, '..', 'public', 'data', 'market-flow.json');
 const UT = 'b2884a393a59ad64002292a3e90d46a5';
 const N = 22;
+const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36';
 
-function get(url) {
+function get(url, tries = 3) {
   return new Promise((resolve, reject) => {
-    const req = https.get(url, (res) => {
-      if (res.statusCode !== 200) { res.resume(); reject(new Error(`HTTP ${res.statusCode}`)); return; }
-      const chunks = [];
-      res.on('data', (c) => chunks.push(c));
-      res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    });
-    req.on('error', reject);
-    req.setTimeout(20000, () => req.destroy(new Error('timeout')));
+    const attempt = (n) => {
+      const req = https.get(url, { headers: { Referer: 'https://quote.eastmoney.com/', 'User-Agent': UA } }, (res) => {
+        if (res.statusCode !== 200) {
+          res.resume();
+          if (n < tries) return setTimeout(() => attempt(n + 1), 4000 * n);
+          reject(new Error(`HTTP ${res.statusCode}`));
+          return;
+        }
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+      });
+      req.on('error', (e) => {
+        if (n < tries) return setTimeout(() => attempt(n + 1), 4000 * n);
+        reject(e);
+      });
+      req.setTimeout(20000, () => req.destroy(new Error('timeout')));
+    };
+    attempt(1);
   });
 }
 
@@ -74,17 +86,26 @@ function shanghaiNow() {
 }
 
 (async () => {
-  const [shAmt, szAmt, shFlow, szFlow] = await Promise.all([
-    kline('1.000001'), kline('0.399106'), fflow('1.000001'), fflow('0.399001'),
+  // 成交额日 K 必须成功；主力净流入失败降级为 null（图表仍可展示成交额）
+  const [shAmt, szAmt, flows] = await Promise.all([
+    kline('1.000001'),
+    kline('0.399106'),
+    Promise.allSettled([fflow('1.000001'), fflow('0.399001')]).then(([a, b]) => ({
+      sh: a.status === 'fulfilled' ? a.value : {},
+      sz: b.status === 'fulfilled' ? b.value : {},
+    })),
   ]);
+  const shFlow = flows.sh;
+  const szFlow = flows.sz;
   const dates = [...new Set([...Object.keys(shAmt), ...Object.keys(szAmt)])].sort().slice(-N);
   if (dates.length < 5) throw new Error(`too few days: ${dates.length}`);
   const days = dates.map((date) => ({
     date,
     turnoverYi: (shAmt[date] ?? 0) + (szAmt[date] ?? 0),
     mainNetYi:
-      (shFlow[date] !== undefined ? shFlow[date] : null) === null ? null
-        : ((shFlow[date] ?? 0) + (szFlow[date] ?? 0)),
+      shFlow[date] === undefined && szFlow[date] === undefined
+        ? null
+        : (shFlow[date] ?? 0) + (szFlow[date] ?? 0),
   }));
   const validTurnover = days.filter((d) => d.turnoverYi > 0);
   if (validTurnover.length < 5) throw new Error('turnover data incomplete');

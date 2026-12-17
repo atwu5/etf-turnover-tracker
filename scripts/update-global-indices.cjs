@@ -25,20 +25,27 @@ function shanghaiNow() {
   return `${p.year}-${p.month}-${p.day} ${hh}:${p.minute}:${p.second}`;
 }
 
-function fetchText(url) {
+function fetchText(url, headers = {}, tries = 3) {
   return new Promise((resolve, reject) => {
-    const req = require('node:https').get(url, { headers: { Referer: 'https://finance.sina.com.cn/' } }, (res) => {
-      if (res.statusCode !== 200) {
-        res.resume();
-        reject(new Error(`HTTP ${res.statusCode}`));
-        return;
-      }
-      const chunks = [];
-      res.on('data', (c) => chunks.push(c));
-      res.on('end', () => resolve(Buffer.concat(chunks)));
-    });
-    req.on('error', reject);
-    req.setTimeout(15000, () => { req.destroy(new Error('timeout')); });
+    const attempt = (n) => {
+      const req = require('node:https').get(url, { headers: { Referer: 'https://finance.sina.com.cn/', 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36', ...headers } }, (res) => {
+        if (res.statusCode !== 200) {
+          res.resume();
+          if (n < tries) return setTimeout(() => attempt(n + 1), 4000 * n);
+          reject(new Error(`HTTP ${res.statusCode}`));
+          return;
+        }
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => resolve(Buffer.concat(chunks)));
+      });
+      req.on('error', (e) => {
+        if (n < tries) return setTimeout(() => attempt(n + 1), 4000 * n);
+        reject(e);
+      });
+      req.setTimeout(15000, () => req.destroy(new Error('timeout')));
+    };
+    attempt(1);
   });
 }
 
