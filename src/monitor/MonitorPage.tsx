@@ -659,9 +659,9 @@ export default function MonitorPage() {
               <div className="num text-[22px] font-semibold leading-none text-down">{breadth ? breadth.down : '—'}</div>
               <div className="mt-1 text-[11px] text-ink-muted">下跌</div>
             </div>
-            <div className="pb-0.5 text-[11px] leading-tight text-ink-muted">
-              {breadth ? <>平/停牌 {breadth.flat} 只<br />共 {breadth.total} 只 · {breadth.ts}</> : '等待采集…'}
-            </div>
+          </div>
+          <div className="mt-1.5 text-[11px] text-ink-muted">
+            {breadth ? `平/停牌 ${breadth.flat} 只 · 共 ${breadth.total} 只` : '等待采集…'}
           </div>
         </article>
         <article className="rounded-2xl border border-gold-hair/60 bg-ivory-card p-4 shadow-card">
@@ -669,15 +669,17 @@ export default function MonitorPage() {
           <span className="ml-1.5 text-[11px] text-ink-muted">沪+深</span>
           <div className="num mt-1.5 text-[22px] font-semibold leading-none text-ink">
             {turnover ? (turnover.todayYi >= 10000 ? `${(turnover.todayYi / 10000).toFixed(2)}万亿` : `${turnover.todayYi.toFixed(0)}亿`) : '—'}
+          </div>
+          <div className="mt-1.5 text-[12px] font-medium">
             {(() => {
               const prevYi = turnover?.prevYi ?? null;
-              if (turnover == null || prevYi == null || prevYi <= 0) return null;
+              if (turnover == null || prevYi == null || prevYi <= 0) return <span className="text-ink-muted">较昨日同期 —</span>;
               const delta = turnover.todayYi - prevYi;
               const pct = (delta / prevYi) * 100;
               const fmt = (v: number) => (Math.abs(v) >= 1000 || Math.abs(v) % 1 === 0 ? Math.abs(v).toFixed(0) : Math.abs(v).toFixed(1));
               const up = delta >= 0;
               return (
-                <span className={`ml-2 text-[13px] font-normal ${up ? 'text-up' : 'text-down'}`}>
+                <span className={up ? 'text-up' : 'text-down'}>
                   较昨日同期 {up ? '+' : '−'}{fmt(delta)}亿（{up ? '+' : '−'}{Math.abs(pct).toFixed(1)}%）
                 </span>
               );
