@@ -14,6 +14,8 @@ on:
 
 permissions:
   contents: write
+  pages: write
+  id-token: write
 
 concurrency:
   group: global-indices
@@ -21,6 +23,8 @@ concurrency:
 
 jobs:
   update:
+    outputs:
+      committed: ${{ steps.commit.outputs.committed }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -35,6 +39,7 @@ jobs:
       - name: Probe fund-flow sources
         run: node scripts/flow-probe.cjs
       - name: Commit if changed
+        id: commit
         if: always()
         run: |
           git add public/data/global-indices.json
@@ -42,9 +47,35 @@ jobs:
           if [ -f public/data/flow-probe.json ]; then git add public/data/flow-probe.json; fi
           if git diff --cached --quiet; then
             echo "no change, skip commit"
+            echo "committed=false" >> "$GITHUB_OUTPUT"
           else
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git commit -m "chore: 数据快照（全球指数+大盘资金流） $(date -u +%FT%TZ)"
             git push
+            echo "committed=true" >> "$GITHUB_OUTPUT"
           fi
+
+  # GITHUB_TOKEN 的 push 不会触发 push 事件的 Deploy workflow，
+  # 因此有新数据提交时在本 workflow 内直接部署 Pages，否则线上数据永远不更新。
+  deploy:
+    needs: update
+    if: needs.update.outputs.committed == 'true'
+    concurrency:
+      group: pages
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+      - id: deployment
+        uses: actions/deploy-pages@v4
