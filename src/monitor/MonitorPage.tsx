@@ -647,10 +647,10 @@ export default function MonitorPage() {
 
       {/* 市场概况 + 大盘资金：同一行（涨跌合并 / 大盘成交额 / 近 1 月资金流）；前两卡自适应内容宽度，剩余空间全给资金流图 */}
       <div className="mt-3 grid gap-3 xl:grid-cols-[auto_auto_minmax(0,1fr)]">
-        <article className="rounded-2xl border border-gold-hair/60 bg-ivory-card p-4 shadow-card">
+        <article className="rounded-2xl border border-gold-hair/60 bg-ivory-card p-3 shadow-card">
           <b className="text-[13px] text-ink">全A涨跌家数</b>
           <span className="ml-1.5 text-[11px] text-ink-muted">沪深京</span>
-          <div className="mt-2 flex items-end gap-5">
+          <div className="mt-1.5 flex items-end gap-5">
             <div>
               <div className="num text-[22px] font-semibold leading-none text-up">{breadth ? breadth.up : '—'}</div>
               <div className="mt-1 text-[11px] text-ink-muted">上涨</div>
@@ -660,17 +660,17 @@ export default function MonitorPage() {
               <div className="mt-1 text-[11px] text-ink-muted">下跌</div>
             </div>
           </div>
-          <div className="mt-1.5 text-[11px] text-ink-muted">
+          <div className="mt-1 text-[11px] text-ink-muted">
             {breadth ? `平/停牌 ${breadth.flat} 只 · 共 ${breadth.total} 只` : '等待采集…'}
           </div>
         </article>
-        <article className="rounded-2xl border border-gold-hair/60 bg-ivory-card p-4 shadow-card">
+        <article className="rounded-2xl border border-gold-hair/60 bg-ivory-card p-3 shadow-card">
           <b className="text-[13px] text-ink">大盘成交额</b>
           <span className="ml-1.5 text-[11px] text-ink-muted">沪+深</span>
           <div className="num mt-1.5 text-[22px] font-semibold leading-none text-ink">
             {turnover ? (turnover.todayYi >= 10000 ? `${(turnover.todayYi / 10000).toFixed(2)}万亿` : `${turnover.todayYi.toFixed(0)}亿`) : '—'}
           </div>
-          <div className="mt-1.5 text-[12px] font-medium">
+          <div className="mt-1 text-[12px] font-medium">
             {(() => {
               const prevYi = turnover?.prevYi ?? null;
               if (turnover == null || prevYi == null || prevYi <= 0) return <span className="text-ink-muted">较昨日同期 —</span>;
@@ -687,7 +687,7 @@ export default function MonitorPage() {
           </div>
           <div className="mt-0.5 text-[11px] text-ink-muted">收盘后为较昨日全天</div>
         </article>
-        <section className="rounded-2xl border border-gold-hair/60 bg-ivory-card p-4 shadow-card">
+        <section className="rounded-2xl border border-gold-hair/60 bg-ivory-card p-3 shadow-card">
           <div className="flex items-center justify-between">
             <h2 className="font-serif text-[15px] font-bold text-ink">大盘资金 · 近 1 月</h2>
             <span className="num text-[10px] text-ink-muted">
@@ -1150,11 +1150,11 @@ function FlowChart({ days }: { days: FlowDay[] }) {
   // 悬停点的横向位置（百分比，供 tooltip 定位）
   const tipLeft = hover !== null ? ((gap + hover * (bw + gap)) + bw / 2) / W * 100 : 0;
   return (
-    <div className="relative mt-2" onMouseLeave={() => setHover(null)}>
+    <div className="relative mt-1.5" onMouseLeave={() => setHover(null)}>
       {/* 上：成交额（柱状图，金色） */}
       <div className="flex items-center gap-2">
         <small className="w-[86px] shrink-0 text-[11px] text-ink-muted">成交总额（亿）</small>
-        <svg viewBox={`0 0 ${W} 60`} className="h-[60px] w-full" preserveAspectRatio="none">
+        <svg viewBox={`0 0 ${W} 60`} className="h-[48px] w-full" preserveAspectRatio="none">
           {recent.map((d, i) => {
             const h = Math.max(2, (d.turnoverYi / maxTurnover) * 58);
             const x = gap + i * (bw + gap);
@@ -1173,7 +1173,7 @@ function FlowChart({ days }: { days: FlowDay[] }) {
       {/* 下：主力净流入（逐日数字，红+/绿-，亿口径；百分比定位与上方柱图对齐） */}
       <div className="mt-1 flex items-center gap-2">
         <small className="w-[86px] shrink-0 text-[11px] text-ink-muted">主力净流入（亿）</small>
-        <div className="relative h-[44px] w-full">
+        <div className="relative h-[36px] w-full">
           {recent.map((d, i) => {
             const x = gap + i * (bw + gap);
             const v = d.mainNetYi;
@@ -1197,7 +1197,7 @@ function FlowChart({ days }: { days: FlowDay[] }) {
           })}
         </div>
       </div>
-      {/* 悬停明细 */}
+      {/* 悬停明细（未悬停时不占位显示提示文字） */}
       <div className="num mt-1 h-[16px] px-[98px] text-[11px] text-ink-soft">
         {hovered ? (
           <span>
@@ -1205,9 +1205,7 @@ function FlowChart({ days }: { days: FlowDay[] }) {
             {' '}成交 {fmtWan(hovered.turnoverYi)}
             {' '}主力净流入 {hovered.mainNetYi === null ? '—' : `${hovered.mainNetYi >= 0 ? '+' : ''}${fmtYi(hovered.mainNetYi)} 亿`}
           </span>
-        ) : (
-          <span className="text-ink-muted">鼠标悬停柱形查看当日成交额与主力净流入</span>
-        )}
+        ) : null}
       </div>
       {hovered && (
         <div
