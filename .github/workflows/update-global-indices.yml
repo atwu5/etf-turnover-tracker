@@ -7,6 +7,10 @@ on:
   schedule:
     - cron: '*/10 0-7 * * 1-5'
   workflow_dispatch:
+  push:
+    paths:
+      - 'scripts/**'
+      - '.github/workflows/update-global-indices.yml'
 
 permissions:
   contents: write
@@ -28,11 +32,14 @@ jobs:
       - name: Collect market flow
         # 东财接口对数据中心 IP 不稳定：失败不能阻塞指数数据的提交，保留旧值
         run: node scripts/update-market-flow.cjs || echo "[warn] market flow failed, keep old data"
+      - name: Probe fund-flow sources
+        run: node scripts/flow-probe.cjs
       - name: Commit if changed
         if: always()
         run: |
           git add public/data/global-indices.json
           if [ -f public/data/market-flow.json ]; then git add public/data/market-flow.json; fi
+          if [ -f public/data/flow-probe.json ]; then git add public/data/flow-probe.json; fi
           if git diff --cached --quiet; then
             echo "no change, skip commit"
           else
