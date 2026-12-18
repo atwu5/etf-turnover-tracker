@@ -645,8 +645,8 @@ export default function MonitorPage() {
         </div>
       </section>
 
-      {/* 市场概况 + 大盘资金：同一行（涨跌合并 / 大盘成交额 / 近 1 月资金流） */}
-      <div className="mt-3 grid gap-3 xl:grid-cols-[1fr_1fr_2.4fr]">
+      {/* 市场概况 + 大盘资金：同一行（涨跌合并 / 大盘成交额 / 近 1 月资金流）；前两卡定宽收紧，剩余空间全给资金流图 */}
+      <div className="mt-3 grid gap-3 xl:grid-cols-[300px_340px_1fr]">
         <article className="rounded-2xl border border-gold-hair/60 bg-ivory-card p-4 shadow-card">
           <b className="text-[13px] text-ink">全A涨跌家数</b>
           <span className="ml-1.5 text-[11px] text-ink-muted">沪深京</span>
