@@ -45,6 +45,7 @@ jobs:
           git add public/data/global-indices.json
           if [ -f public/data/market-flow.json ]; then git add public/data/market-flow.json; fi
           if [ -f public/data/flow-probe.json ]; then git add public/data/flow-probe.json; fi
+          if [ -f public/data/market-flow-debug.json ]; then git add public/data/market-flow-debug.json; fi
           if git diff --cached --quiet; then
             echo "no change, skip commit"
             echo "committed=false" >> "$GITHUB_OUTPUT"
