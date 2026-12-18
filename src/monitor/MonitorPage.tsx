@@ -646,7 +646,7 @@ export default function MonitorPage() {
       </section>
 
       {/* 市场概况 + 大盘资金：同一行（涨跌合并 / 大盘成交额 / 近 1 月资金流）；前两卡自适应内容宽度，剩余空间全给资金流图 */}
-      <div className="mt-3 grid gap-3 xl:grid-cols-[auto_auto_minmax(0,1fr)]">
+      <div className="mt-3 grid items-start gap-3 xl:grid-cols-[auto_auto_minmax(0,1fr)]">
         <article className="rounded-2xl border border-gold-hair/60 bg-ivory-card p-3 shadow-card">
           <b className="text-[13px] text-ink">全A涨跌家数</b>
           <span className="ml-1.5 text-[11px] text-ink-muted">沪深京</span>
@@ -1154,7 +1154,7 @@ function FlowChart({ days }: { days: FlowDay[] }) {
       {/* 上：成交额（柱状图，金色） */}
       <div className="flex items-center gap-2">
         <small className="w-[86px] shrink-0 text-[11px] text-ink-muted">成交总额（亿）</small>
-        <svg viewBox={`0 0 ${W} 60`} className="h-[48px] w-full" preserveAspectRatio="none">
+        <svg viewBox={`0 0 ${W} 60`} className="h-[44px] w-full" preserveAspectRatio="none">
           {recent.map((d, i) => {
             const h = Math.max(2, (d.turnoverYi / maxTurnover) * 58);
             const x = gap + i * (bw + gap);
@@ -1173,7 +1173,7 @@ function FlowChart({ days }: { days: FlowDay[] }) {
       {/* 下：主力净流入（逐日数字，红+/绿-，亿口径；百分比定位与上方柱图对齐） */}
       <div className="mt-1 flex items-center gap-2">
         <small className="w-[86px] shrink-0 text-[11px] text-ink-muted">主力净流入（亿）</small>
-        <div className="relative h-[36px] w-full">
+        <div className="relative h-[32px] w-full">
           {recent.map((d, i) => {
             const x = gap + i * (bw + gap);
             const v = d.mainNetYi;
@@ -1197,16 +1197,7 @@ function FlowChart({ days }: { days: FlowDay[] }) {
           })}
         </div>
       </div>
-      {/* 悬停明细（未悬停时不占位显示提示文字） */}
-      <div className="num mt-1 h-[16px] px-[98px] text-[11px] text-ink-soft">
-        {hovered ? (
-          <span>
-            <b className="text-ink">{hovered.date}</b>
-            {' '}成交 {fmtWan(hovered.turnoverYi)}
-            {' '}主力净流入 {hovered.mainNetYi === null ? '—' : `${hovered.mainNetYi >= 0 ? '+' : ''}${fmtYi(hovered.mainNetYi)} 亿`}
-          </span>
-        ) : null}
-      </div>
+      {/* 悬停明细（不占位，悬停时以浮层显示，避免底部留白） */}
       {hovered && (
         <div
           className="pointer-events-none absolute -top-1 z-10 -translate-x-1/2 whitespace-nowrap rounded-lg border border-gold-hair bg-[#342d21] px-2.5 py-1.5 text-[11px] leading-tight text-white shadow-lift"
