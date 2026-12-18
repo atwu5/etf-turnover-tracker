@@ -83,6 +83,13 @@ async function getAny(url) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+const DEBUG_OUT = path.join(__dirname, '..', 'public', 'data', 'market-flow-debug.json');
+function writeDebug(trace) {
+  try {
+    fs.writeFileSync(DEBUG_OUT, JSON.stringify({ trace }) + '\n');
+  } catch { /* 调试文件写失败不影响主流程 */ }
+}
+
 function klines(body) {
   const j = JSON.parse(body);
   return j?.data?.klines ?? [];
@@ -90,7 +97,7 @@ function klines(body) {
 
 async function kline(sid) {
   const t = await getAny(
-    `/api/qt/stock/kline/get?secid=${sid}&klt=101&fqt=0&lmt=0&end=20500101` +
+    `/api/qt/stock/kline/get?secid=${sid}&klt=101&fqt=0&lmt=40&end=20500101` +
     `&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61&ut=${UT}`,
   );
   const out = {};
@@ -104,7 +111,7 @@ async function kline(sid) {
 
 async function fflow(sid) {
   const t = await getAny(
-    `/api/qt/stock/fflow/daykline/get?lmt=0&klt=101` +
+    `/api/qt/stock/fflow/daykline/get?lmt=40&klt=101` +
     `&fields1=f1,f2,f3,f7&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61,f62,f63,f64,f65&ut=${UT}&secid=${sid}`,
   );
   const out = {};
@@ -127,22 +134,37 @@ function shanghaiNow() {
 }
 
 (async () => {
+  const trace = [];
+  const step = async (name, fn) => {
+    try {
+      const r = await fn();
+      trace.push({ step: name, ok: true, detail: r });
+      return r;
+    } catch (e) {
+      trace.push({ step: name, ok: false, err: String(e.message || e).slice(0, 200) });
+      throw e;
+    }
+  };
   // 串行拉取（并行易触发东财风控）；成交额日 K 必须成功，主力净流入失败降级为 null
-  const shAmt = await kline('1.000001');
-  await sleep(3000);
-  const szAmt = await kline('0.399106');
-  await sleep(3000);
-  let shFlow = {};
-  let szFlow = {};
+  let shAmt, szAmt, shFlow = {}, szFlow = {};
   try {
-    shFlow = await fflow('1.000001');
+    shAmt = await step('kline-sh000001', () => kline('1.000001'));
     await sleep(3000);
-    szFlow = await fflow('0.399001');
+    szAmt = await step('kline-sz399106', () => kline('0.399106'));
+    await sleep(3000);
+    try {
+      shFlow = await step('fflow-sh000001', () => fflow('1.000001'));
+      await sleep(3000);
+      szFlow = await step('fflow-sz399001', () => fflow('0.399001'));
+    } catch (e) {
+      console.error('fflow degraded to null:', e.message);
+    }
   } catch (e) {
-    console.error('fflow degraded to null:', e.message);
+    writeDebug(trace);
+    throw e;
   }
   const dates = [...new Set([...Object.keys(shAmt), ...Object.keys(szAmt)])].sort().slice(-N);
-  if (dates.length < 5) throw new Error(`too few days: ${dates.length}`);
+  if (dates.length < 5) { writeDebug(trace); throw new Error(`too few days: ${dates.length}`); }
   const days = dates.map((date) => ({
     date,
     turnoverYi: (shAmt[date] ?? 0) + (szAmt[date] ?? 0),
@@ -152,10 +174,11 @@ function shanghaiNow() {
         : (shFlow[date] ?? 0) + (szFlow[date] ?? 0),
   }));
   const validTurnover = days.filter((d) => d.turnoverYi > 0);
-  if (validTurnover.length < 5) throw new Error('turnover data incomplete');
+  if (validTurnover.length < 5) { writeDebug(trace); throw new Error('turnover data incomplete'); }
   const out = { generatedAt: shanghaiNow(), days };
   fs.mkdirSync(path.dirname(OUT), { recursive: true });
   fs.writeFileSync(OUT, JSON.stringify(out) + '\n');
+  writeDebug(trace);
   console.log('written', OUT, `days=${days.length}`, JSON.stringify(days.at(-1)));
 })().catch((e) => {
   console.error('collect failed:', e.message);
