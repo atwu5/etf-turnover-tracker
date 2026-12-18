@@ -37,8 +37,8 @@ function getOnce(host, url) {
   });
 }
 
-/** 串行重试：镜像域名轮换 + 退避（Actions IP 对东财易触发风控） */
-async function get(url, tries = 6) {
+/** 串行重试：镜像域名轮换 + 退避（Actions IP 对东财间歇性风控，探针实测） */
+async function get(url, tries = 3) {
   let lastErr;
   for (let n = 0; n < tries; n++) {
     const host = HOSTS[n % HOSTS.length];
@@ -52,6 +52,35 @@ async function get(url, tries = 6) {
   throw lastErr;
 }
 
+/** 兕底：r.jina.ai 服务端中转（免费无 key，返回 markdown 包裹的 JSON，提取首尾大括号） */
+async function getViaJina(url, tries = 2) {
+  let lastErr;
+  for (let n = 0; n < tries; n++) {
+    try {
+      const body = await getOnce('r.jina.ai', `https://push2his.eastmoney.com${url}`);
+      const s = body.indexOf('{');
+      const e = body.lastIndexOf('}');
+      if (s < 0 || e <= s) throw new Error('jina: no JSON in body');
+      const j = JSON.parse(body.slice(s, e + 1));
+      if (!j?.data?.klines) throw new Error('jina: no klines');
+      return JSON.stringify(j);
+    } catch (e2) {
+      lastErr = e2;
+      await sleep(5000 * (n + 1));
+    }
+  }
+  throw lastErr;
+}
+
+/** 直连优先，失败走 jina 中转兜底 */
+async function getAny(url) {
+  try {
+    return await get(url);
+  } catch (e) {
+    return await getViaJina(url);
+  }
+}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function klines(body) {
@@ -60,7 +89,7 @@ function klines(body) {
 }
 
 async function kline(sid) {
-  const t = await get(
+  const t = await getAny(
     `/api/qt/stock/kline/get?secid=${sid}&klt=101&fqt=0&lmt=0&end=20500101` +
     `&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61&ut=${UT}`,
   );
@@ -74,7 +103,7 @@ async function kline(sid) {
 }
 
 async function fflow(sid) {
-  const t = await get(
+  const t = await getAny(
     `/api/qt/stock/fflow/daykline/get?lmt=0&klt=101` +
     `&fields1=f1,f2,f3,f7&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61,f62,f63,f64,f65&ut=${UT}&secid=${sid}`,
   );
