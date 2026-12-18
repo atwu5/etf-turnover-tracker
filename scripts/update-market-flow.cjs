@@ -17,30 +17,42 @@ const OUT = path.join(__dirname, '..', 'public', 'data', 'market-flow.json');
 const UT = 'b2884a393a59ad64002292a3e90d46a5';
 const N = 22;
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36';
+// 东财多个镜像域名：单域名限流时轮换
+const HOSTS = [
+  'push2his.eastmoney.com',
+  '33.push2his.eastmoney.com',
+  '90.push2his.eastmoney.com',
+];
 
-function get(url, tries = 3) {
+function getOnce(host, url) {
   return new Promise((resolve, reject) => {
-    const attempt = (n) => {
-      const req = https.get(url, { headers: { Referer: 'https://quote.eastmoney.com/', 'User-Agent': UA } }, (res) => {
-        if (res.statusCode !== 200) {
-          res.resume();
-          if (n < tries) return setTimeout(() => attempt(n + 1), 4000 * n);
-          reject(new Error(`HTTP ${res.statusCode}`));
-          return;
-        }
-        const chunks = [];
-        res.on('data', (c) => chunks.push(c));
-        res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-      });
-      req.on('error', (e) => {
-        if (n < tries) return setTimeout(() => attempt(n + 1), 4000 * n);
-        reject(e);
-      });
-      req.setTimeout(20000, () => req.destroy(new Error('timeout')));
-    };
-    attempt(1);
+    const req = https.get(`https://${host}${url}`, { headers: { Referer: 'https://quote.eastmoney.com/', 'User-Agent': UA } }, (res) => {
+      if (res.statusCode !== 200) { res.resume(); reject(new Error(`HTTP ${res.statusCode}`)); return; }
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    });
+    req.on('error', reject);
+    req.setTimeout(20000, () => req.destroy(new Error('timeout')));
   });
 }
+
+/** 串行重试：镜像域名轮换 + 退避（Actions IP 对东财易触发风控） */
+async function get(url, tries = 6) {
+  let lastErr;
+  for (let n = 0; n < tries; n++) {
+    const host = HOSTS[n % HOSTS.length];
+    try {
+      return await getOnce(host, url);
+    } catch (e) {
+      lastErr = e;
+      await new Promise((r) => setTimeout(r, 5000 * (n + 1)));
+    }
+  }
+  throw lastErr;
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function klines(body) {
   const j = JSON.parse(body);
@@ -49,7 +61,7 @@ function klines(body) {
 
 async function kline(sid) {
   const t = await get(
-    `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${sid}&klt=101&fqt=0&lmt=0&end=20500101` +
+    `/api/qt/stock/kline/get?secid=${sid}&klt=101&fqt=0&lmt=0&end=20500101` +
     `&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61&ut=${UT}`,
   );
   const out = {};
@@ -63,7 +75,7 @@ async function kline(sid) {
 
 async function fflow(sid) {
   const t = await get(
-    `https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get?lmt=0&klt=101` +
+    `/api/qt/stock/fflow/daykline/get?lmt=0&klt=101` +
     `&fields1=f1,f2,f3,f7&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61,f62,f63,f64,f65&ut=${UT}&secid=${sid}`,
   );
   const out = {};
@@ -86,17 +98,20 @@ function shanghaiNow() {
 }
 
 (async () => {
-  // 成交额日 K 必须成功；主力净流入失败降级为 null（图表仍可展示成交额）
-  const [shAmt, szAmt, flows] = await Promise.all([
-    kline('1.000001'),
-    kline('0.399106'),
-    Promise.allSettled([fflow('1.000001'), fflow('0.399001')]).then(([a, b]) => ({
-      sh: a.status === 'fulfilled' ? a.value : {},
-      sz: b.status === 'fulfilled' ? b.value : {},
-    })),
-  ]);
-  const shFlow = flows.sh;
-  const szFlow = flows.sz;
+  // 串行拉取（并行易触发东财风控）；成交额日 K 必须成功，主力净流入失败降级为 null
+  const shAmt = await kline('1.000001');
+  await sleep(3000);
+  const szAmt = await kline('0.399106');
+  await sleep(3000);
+  let shFlow = {};
+  let szFlow = {};
+  try {
+    shFlow = await fflow('1.000001');
+    await sleep(3000);
+    szFlow = await fflow('0.399001');
+  } catch (e) {
+    console.error('fflow degraded to null:', e.message);
+  }
   const dates = [...new Set([...Object.keys(shAmt), ...Object.keys(szAmt)])].sort().slice(-N);
   if (dates.length < 5) throw new Error(`too few days: ${dates.length}`);
   const days = dates.map((date) => ({
