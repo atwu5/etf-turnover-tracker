@@ -1140,35 +1140,42 @@ function IndexCardView({ card, genText }: { card: IndexCardData; genText: string
 function FlowChart({ days }: { days: FlowDay[] }) {
   const [hover, setHover] = useState<number | null>(null);
   const recent = days.slice(-22);
-  const { maxTurnover, maxFlow } = flowScale(recent);
+  const { maxFlow } = flowScale(recent);
   const n = recent.length;
   const W = 1000;
   const gap = n > 12 ? 6 : 10;
   const bw = (W - (n + 1) * gap) / n;
   const fmtYi = (v: number) => v.toFixed(0);
+  // 成交总额用万亿口径（≥1万亿 → 1.22万亿 / 3.2万亿；不足 1 万亿 → 7300亿）
+  const fmtWan = (v: number) =>
+    v >= 10000 ? `${parseFloat((v / 10000).toFixed(2))}万亿` : `${parseFloat(v.toFixed(0))}亿`;
   const hovered = hover !== null ? recent[hover] : null;
   // 悬停点的横向位置（百分比，供 tooltip 定位）
   const tipLeft = hover !== null ? ((gap + hover * (bw + gap)) + bw / 2) / W * 100 : 0;
   return (
     <div className="relative mt-2" onMouseLeave={() => setHover(null)}>
-      {/* 上：成交额 */}
+      {/* 上：成交额（数字，万亿口径；百分比定位与下方柱图逐日对齐，文字不随宽度拉伸） */}
       <div className="flex items-center gap-2">
-        <small className="w-[86px] shrink-0 text-[11px] text-ink-muted">成交总额（亿）</small>
-        <svg viewBox={`0 0 ${W} 60`} className="h-[60px] w-full" preserveAspectRatio="none">
+        <small className="w-[86px] shrink-0 text-[11px] text-ink-muted">成交总额</small>
+        <div className="relative h-[60px] w-full">
           {recent.map((d, i) => {
-            const h = Math.max(2, (d.turnoverYi / maxTurnover) * 58);
             const x = gap + i * (bw + gap);
+            const isWan = d.turnoverYi >= 10000;
+            const num = isWan ? parseFloat((d.turnoverYi / 10000).toFixed(2)).toString() : parseFloat(d.turnoverYi.toFixed(0)).toString();
             return (
-              <rect
-                key={d.date} x={x} y={60 - h} width={bw} height={h} rx={2}
-                fill="#b08d57" opacity={hover === null || hover === i ? 1 : 0.35}
+              <div
+                key={d.date}
+                className="absolute inset-y-0 flex cursor-default flex-col items-center justify-center transition-opacity"
+                style={{ left: `${(x / W) * 100}%`, width: `${(bw / W) * 100}%`, opacity: hover === null || hover === i ? 1 : 0.35 }}
                 onMouseEnter={() => setHover(i)}
+                title={`${d.date} 成交 ${fmtWan(d.turnoverYi)}`}
               >
-                <title>{`${d.date} 成交 ${fmtYi(d.turnoverYi)} 亿`}</title>
-              </rect>
+                <span className="num text-[13px] font-semibold leading-none text-[#b08d57]">{num}</span>
+                <span className="mt-0.5 text-[10px] leading-none text-[#a5977b]">{isWan ? '万亿' : '亿'}</span>
+              </div>
             );
           })}
-        </svg>
+        </div>
       </div>
       {/* 下：主力净流入（零轴上下柱） */}
       <div className="mt-1 flex items-center gap-2">
@@ -1198,7 +1205,7 @@ function FlowChart({ days }: { days: FlowDay[] }) {
         {hovered ? (
           <span>
             <b className="text-ink">{hovered.date}</b>
-            {' '}成交 {fmtYi(hovered.turnoverYi)} 亿
+            {' '}成交 {fmtWan(hovered.turnoverYi)}
             {' '}主力净流入 {hovered.mainNetYi === null ? '—' : `${hovered.mainNetYi >= 0 ? '+' : ''}${fmtYi(hovered.mainNetYi)} 亿`}
           </span>
         ) : (
@@ -1211,7 +1218,7 @@ function FlowChart({ days }: { days: FlowDay[] }) {
           style={{ left: `${Math.min(92, Math.max(8, tipLeft))}%` }}
         >
           <b>{hovered.date}</b><br />
-          成交 {fmtYi(hovered.turnoverYi)} 亿<br />
+          成交 {fmtWan(hovered.turnoverYi)}<br />
           主力净流入 {hovered.mainNetYi === null ? '—' : `${hovered.mainNetYi >= 0 ? '+' : ''}${fmtYi(hovered.mainNetYi)} 亿`}
         </div>
       )}
