@@ -14,12 +14,22 @@ const OUT = path.join(__dirname, '..', 'public', 'data', 'flow-probe.json');
 const FLOW_QS =
   'lmt=5&klt=101&secid=1.000001&secid2=0.399001&fields1=f1,f2,f3,f7&fields2=f51,f52&ut=b2884a393a59ad64002292a3e90d46a5';
 
+// 复刻 update-market-flow.cjs 的 4 个确切请求，定位哪一步失败
+const KLINE_QS = (sid) =>
+  `/api/qt/stock/kline/get?secid=${sid}&klt=101&fqt=0&lmt=0&end=20500101&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61&ut=b2884a393a59ad64002292a3e90d46a5`;
+const FFLOW_QS = (sid) =>
+  `/api/qt/stock/fflow/daykline/get?lmt=0&klt=101&fields1=f1,f2,f3,f7&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61,f62,f63,f64,f65&ut=b2884a393a59ad64002292a3e90d46a5&secid=${sid}`;
+
 const TARGETS = [
   { name: 'sina-znb(对照组)', url: 'https://hq.sinajs.cn/list=znb_NKY,znb_KOSPI', referer: 'https://finance.sina.com.cn/' },
   { name: 'push2his-fflow', url: `https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get?${FLOW_QS}`, referer: 'https://data.eastmoney.com/' },
   { name: 'push2his-fflow-mirror21', url: `https://21.push2his.eastmoney.com/api/qt/stock/fflow/daykline/get?${FLOW_QS}`, referer: 'https://data.eastmoney.com/' },
   { name: 'push2his-fflow-http', url: `http://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get?${FLOW_QS}`, referer: 'https://data.eastmoney.com/' },
   { name: 'datacenter-web(对照,RPT_MUTUAL)', url: 'https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_MUTUAL_DEAL_HISTORY&columns=ALL&source=WEB&client=WEB&pageSize=2&pageNumber=1&sortColumns=DATE&sortTypes=-1', referer: 'https://data.eastmoney.com/' },
+  { name: '脚本-kline-sh000001', url: `https://push2his.eastmoney.com${KLINE_QS('1.000001')}`, referer: 'https://quote.eastmoney.com/' },
+  { name: '脚本-kline-sz399106', url: `https://push2his.eastmoney.com${KLINE_QS('0.399106')}`, referer: 'https://quote.eastmoney.com/' },
+  { name: '脚本-fflow-sh000001', url: `https://push2his.eastmoney.com${FFLOW_QS('1.000001')}`, referer: 'https://quote.eastmoney.com/' },
+  { name: '脚本-fflow-sz399001', url: `https://push2his.eastmoney.com${FFLOW_QS('0.399001')}`, referer: 'https://quote.eastmoney.com/' },
   { name: 'jina中转-fflow', url: `https://r.jina.ai/https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get?${FLOW_QS}`, referer: '' },
   { name: 'corsproxy中转-fflow', url: `https://corsproxy.io/?url=${encodeURIComponent(`https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get?${FLOW_QS}`)}`, referer: '' },
 ];
@@ -42,9 +52,14 @@ function probe(target) {
           res.on('data', (c) => { if (chunks.reduce((s, x) => s + x.length, 0) < 20000) chunks.push(c); });
           res.on('end', () => {
             const body = Buffer.concat(chunks).toString('utf8');
+            let extra = '';
+            try {
+              const j = JSON.parse(body);
+              if (j?.data?.klines) extra = `klines=${j.data.klines.length} last=${String(j.data.klines.at(-1)).slice(0, 60)}`;
+            } catch { /* 非 JSON */ }
             const looksGood =
               body.includes('"klines"') || body.includes('rc:') || body.includes('result') || body.includes('hq_str_');
-            done({ ok: res.statusCode === 200 && looksGood, status: res.statusCode, sample: body.slice(0, 150) });
+            done({ ok: res.statusCode === 200 && looksGood, status: res.statusCode, sample: (extra || body).slice(0, 150) });
           });
         },
       );
