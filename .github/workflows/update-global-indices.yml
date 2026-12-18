@@ -26,10 +26,13 @@ jobs:
       - name: Collect global indices
         run: node scripts/update-global-indices.cjs
       - name: Collect market flow
-        run: node scripts/update-market-flow.cjs
+        # 东财接口对数据中心 IP 不稳定：失败不能阻塞指数数据的提交，保留旧值
+        run: node scripts/update-market-flow.cjs || echo "[warn] market flow failed, keep old data"
       - name: Commit if changed
+        if: always()
         run: |
-          git add public/data/global-indices.json public/data/market-flow.json
+          git add public/data/global-indices.json
+          if [ -f public/data/market-flow.json ]; then git add public/data/market-flow.json; fi
           if git diff --cached --quiet; then
             echo "no change, skip commit"
           else
