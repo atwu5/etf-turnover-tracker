@@ -460,6 +460,8 @@ export default function MonitorPage() {
 
   /* ---------- 派生视图 ---------- */
   const clockNow = shanghaiClock(new Date());
+  // 今日累计预警金额：同一天的全部预警记录求和（去重键保证同一分钟只记一条，不会重复计）
+  const todayAlertFen = engine.allAlerts.reduce((s, a) => (a.date === clockNow.date ? s + a.fen : s), 0);
   const phase = phaseOf(clockNow);
   const isTradeTime = phase === 'am' || phase === 'pm';
   const { current: curMinute } = engine.minuteContext(clockNow);
@@ -902,10 +904,16 @@ export default function MonitorPage() {
 
         <aside className="flex min-h-0 flex-1 flex-col rounded-2xl border border-gold-hair/60 bg-ivory-card p-4 shadow-card">
           <div className="flex items-center justify-between">
-            <h2 className="font-serif text-[16px] font-bold text-ink">预警记录</h2>
+            <h2 className="font-serif text-[16px] font-bold text-ink">
+              预警记录
+              <span className="num ml-2 text-[12px] font-normal text-ink-muted">
+                今日累计 <b className="text-gold-deep">{fmtYi(todayAlertFen)} 亿</b>
+              </span>
+            </h2>
             <button onClick={clearAlerts} className="text-xs text-ink-muted hover:text-up">清空</button>
           </div>
-          <div className="num mt-2 min-h-0 flex-1 overflow-y-auto max-h-[420px] xl:max-h-none">
+          {/* 固定约 12 条高度（单条约 74px），超出滚动；悬停滚轮 + 可拖动滚动条 */}
+          <div className="num alerts-scroll mt-2 min-h-0 overflow-y-auto h-[890px] max-h-[890px]">
             {engine.allAlerts.length === 0 && <p className="py-6 text-center text-sm text-ink-muted">暂无预警。阈值以上首次出现时这里会出现记录。</p>}
             {engine.allAlerts.map((a) => (
               <article key={a.key} className="border-b border-[#f0e9dc] py-2.5">
