@@ -14,10 +14,14 @@ const INDICES = [
   { key: 'znb_NKY', name: '日经225' },
   { key: 'znb_KOSPI', name: '韩国综合' },
 ];
+// 外盘期货（新浪 hf_）：纳指期货几乎 24 小时交易，A股盘中可看美股盘前/盘中方向。
+// hf_ 格式：0最新价 4最高 5最低 6时间 7昨收 8开盘 12日期 13名称
+const FUTURES = [{ key: 'hf_NQ', name: '纳指期货' }];
 
-// 新浪 znb 路线：一次拉两个指数
+// 新浪路线：一次拉全部（指数 znb_ + 期货 hf_）；期货失败不阻塞指数（可选数据）
 async function collectSina() {
-  const buf = await fetchText(`https://hq.sinajs.cn/list=${INDICES.map((i) => i.key).join(',')}`);
+  const all = [...INDICES, ...FUTURES];
+  const buf = await fetchText(`https://hq.sinajs.cn/list=${all.map((i) => i.key).join(',')}`);
   const text = new TextDecoder('gbk').decode(buf);
   const quotes = {};
   for (const { key, name } of INDICES) {
@@ -42,6 +46,33 @@ async function collectSina() {
       low: Number(f[11]) || NaN,
       time: /^\d{2}:\d{2}:\d{2}$/.test(f[7] || '') ? f[7] : '',
     };
+  }
+  // 期货：单只失败仅告警，不写该 key（页面显示 —）
+  for (const { key, name } of FUTURES) {
+    try {
+      const m = text.match(new RegExp(`hq_str_${key}="([^"]*)"`));
+      if (!m) throw new Error(`missing ${key}`);
+      const f = m[1].split(',');
+      const price = Number(f[0]);
+      const prevClose = Number(f[7]);
+      if (!isFinite(price) || price <= 0 || !isFinite(prevClose) || prevClose <= 0) {
+        throw new Error(`bad data: ${m[1].slice(0, 80)}`);
+      }
+      quotes[key] = {
+        key,
+        name,
+        price,
+        chg: price - prevClose,
+        pct: ((price - prevClose) / prevClose) * 100,
+        prevClose,
+        open: Number(f[8]) || NaN,
+        high: Number(f[4]) || NaN,
+        low: Number(f[5]) || NaN,
+        time: /^\d{2}:\d{2}:\d{2}$/.test(f[6] || '') ? f[6] : '',
+      };
+    } catch (e) {
+      console.error(`[warn] futures ${key} skipped: ${e.message}`);
+    }
   }
   return quotes;
 }

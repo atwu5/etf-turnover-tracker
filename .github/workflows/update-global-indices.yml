@@ -5,7 +5,7 @@ name: Update global indices
 # 北京时间交易日 08:50–15:00 每 10 分钟一次（日经/韩综 14:30 左右收盘，其后数据定格）。
 on:
   schedule:
-    - cron: '*/10 0-7 * * 1-5'
+    - cron: '*/5 0-7 * * 1-5'
   workflow_dispatch:
   push:
     paths:
@@ -67,7 +67,11 @@ jobs:
       cancel-in-progress: true
     runs-on: ubuntu-latest
     steps:
+      # 关键：必须拉 main 最新 tip（含 update job 刚提交的数据快照）。
+      # 默认 checkout 用 run 触发时的 github.sha（旧数据），会导致每次部署的都是上一轮旧 JSON（off-by-one）。
       - uses: actions/checkout@v4
+        with:
+          ref: main
       - uses: actions/setup-node@v4
         with:
           node-version: 20

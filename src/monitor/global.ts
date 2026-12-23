@@ -17,6 +17,7 @@ export interface GlobalIndexDef {
 export const GLOBAL_SNAPSHOT_INDICES: GlobalIndexDef[] = [
   { id: 'GLB:IDX:znb_NKY', key: 'znb_NKY', name: '日经225', market: '日本' },
   { id: 'GLB:IDX:znb_KOSPI', key: 'znb_KOSPI', name: '韩国综合', market: '韩国' },
+  { id: 'GLB:FUT:hf_NQ', key: 'hf_NQ', name: '纳指期货', market: '美股期货' },
 ];
 
 export interface GlobalIndexQuote {

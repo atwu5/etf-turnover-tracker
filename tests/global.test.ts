@@ -29,8 +29,8 @@ describe('parseGlobalFile（日经/韩综 Actions 快照）', () => {
     expect(parseGlobalFile('not json')).toBeNull();
   });
 
-  it('预设清单包含日经与韩国综合', () => {
-    expect(GLOBAL_SNAPSHOT_INDICES.map((d) => d.key).sort()).toEqual(['znb_KOSPI', 'znb_NKY']);
+  it('预设清单包含日经、韩国综合与纳指期货', () => {
+    expect(GLOBAL_SNAPSHOT_INDICES.map((d) => d.key).sort()).toEqual(['hf_NQ', 'znb_KOSPI', 'znb_NKY']);
   });
 });
 

@@ -630,7 +630,7 @@ export default function MonitorPage() {
         <div className="mb-1.5 flex items-center justify-between">
           <h2 className="font-serif text-[15px] font-bold text-ink">
             全球指数
-            <span className="ml-2 text-[11px] font-normal text-ink-muted">恒生科技/纳指为腾讯实时 · 日经/韩综为定时采集快照（收盘后定格）</span>
+            <span className="ml-2 text-[11px] font-normal text-ink-muted">恒生科技/纳指为腾讯实时 · 纳指期货/日经/韩综为定时采集快照（收盘后定格）</span>
           </h2>
           <button
             onClick={() => setIdxMgrOpen(true)}
