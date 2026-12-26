@@ -16,6 +16,7 @@ interface PresetRow {
 const PRESET_ROWS: PresetRow[] = [
   { code: '159915', name: '创业板ETF易方达', market: '深市', kind: 'ETF' },
   { code: '588000', name: '科创50ETF华夏', market: '沪市', kind: 'ETF' },
+  { code: '588060', name: '科创50ETF广发', market: '沪市', kind: 'ETF' },
   { code: '588080', name: '科创50ETF易方达', market: '沪市', kind: 'ETF' },
   { code: '588170', name: '科创半导体ETF华夏', market: '沪市', kind: 'ETF' },
   { code: '588200', name: '科创芯片ETF嘉实', market: '沪市', kind: 'ETF' },
@@ -90,4 +91,29 @@ export function customInstrument(code: string, name: string, kind: 'ETF' | '指�
   if (!name.trim()) return null;
   const market = /^[569]/.test(code) ? '沪市' : '深市';
   return toInstrument({ code, name: name.trim(), market, kind });
+}
+
+/**
+ * 腾讯 qt 快照反查：任意 6 位代码 → 名称 + 市场（GBK 解码；沪 5/6/9 开头优先）。
+ * 浏览器可直接 fetch qt.gtimg.cn；失败返回 null，录入退化为手输名称。
+ */
+export async function fetchInstrumentMeta(code: string): Promise<{ name: string; market: Instrument['market'] } | null> {
+  if (!/^\d{6}$/.test(code)) return null;
+  const prefixes: Array<'sh' | 'sz'> = /^[569]/.test(code) ? ['sh', 'sz'] : ['sz', 'sh'];
+  for (const p of prefixes) {
+    try {
+      const res = await fetch(`https://qt.gtimg.cn/q=${p}${code}`, { cache: 'no-store' });
+      if (!res.ok) continue;
+      const text = new TextDecoder('gbk').decode(await res.arrayBuffer());
+      const m = text.match(new RegExp(`v_${p}${code}="[^"]*"`));
+      if (!m) continue;
+      const parts = m[0].split('~');
+      const name = parts[1]?.trim();
+      if (!name) continue;
+      return { name: name.slice(0, 18), market: p === 'sh' ? '沪市' : '深市' };
+    } catch {
+      /* 网络失败，换前缀或返回 null */
+    }
+  }
+  return null;
 }

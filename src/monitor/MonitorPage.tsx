@@ -21,7 +21,7 @@ import { fetchMinuteBars, fetchMonitorSnapshots, type MonitorSnapshot } from './
 import { fetchBreadth, type Breadth } from './breadth';
 import { fetchMarketTurnover, type MarketTurnover } from './market';
 import { fetchMarketFlow, flowScale, type FlowDay } from './flow';
-import { SEARCH_CANDIDATES, SEED_INSTRUMENTS, TOP_INDICES, customInstrument } from './presets';
+import { SEARCH_CANDIDATES, SEED_INSTRUMENTS, TOP_INDICES, customInstrument, fetchInstrumentMeta } from './presets';
 import { GLOBAL_SNAPSHOT_INDICES, fetchGlobalIndices, type GlobalIndexQuote } from './global';
 import {
   DEFAULT_SETTINGS, applyIndexPrefs, dedupeWatch, isSeeded, loadAlerts, loadBaselineState,
@@ -348,6 +348,29 @@ export default function MonitorPage() {
   const [addMsg, setAddMsg] = useState('');
   const [customCode, setCustomCode] = useState('');
   const [customName, setCustomName] = useState('');
+  const [customMetaMsg, setCustomMetaMsg] = useState('');
+
+  // 自定义录入：满 6 位且名称为空时，自动从腾讯 qt 快照反查名称（灵活添加任意 ETF）
+  useEffect(() => {
+    if (!/^\d{6}$/.test(customCode)) {
+      setCustomMetaMsg('');
+      return;
+    }
+    let alive = true;
+    setCustomMetaMsg('正在查询代码…');
+    fetchInstrumentMeta(customCode)
+      .then((meta) => {
+        if (!alive) return;
+        if (meta) {
+          setCustomName((prev) => prev || meta.name);
+          setCustomMetaMsg(`已识别：${meta.name}（${meta.market}）`);
+        } else {
+          setCustomMetaMsg('未能识别该代码，请手输名称');
+        }
+      })
+      .catch(() => { if (alive) setCustomMetaMsg(''); });
+    return () => { alive = false; };
+  }, [customCode]);
 
   const candidates = useMemo(() => {
     const q = addQuery.trim().toLowerCase();
@@ -981,6 +1004,7 @@ export default function MonitorPage() {
               <input value={customName} onChange={(e) => setCustomName(e.target.value)} placeholder="名称" maxLength={18} className="rounded-md border border-stone-300/80 px-2 py-1.5 text-[13px]" />
               <button onClick={addCustom} className="rounded-md border border-gold bg-gold-soft px-3 py-1.5 text-[13px] text-gold-deep">录入</button>
             </div>
+            {customMetaMsg && <p className="mt-1.5 text-xs text-gold-deep">{customMetaMsg}</p>}
             {addMsg && <p className="mt-1.5 text-xs text-up">{addMsg}</p>}
             <div className="mt-3 flex justify-end">
               <button onClick={() => setAddOpen(false)} className="rounded-md border border-stone-300/80 px-4 py-1.5 text-[13px] text-ink-soft">关闭</button>
