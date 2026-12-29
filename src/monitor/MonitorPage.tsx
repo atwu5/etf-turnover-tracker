@@ -23,11 +23,13 @@ import { fetchMarketTurnover, type MarketTurnover } from './market';
 import { fetchMarketFlow, flowScale, type FlowDay } from './flow';
 import { SEARCH_CANDIDATES, SEED_INSTRUMENTS, TOP_INDICES, customInstrument, fetchInstrumentMeta } from './presets';
 import { GLOBAL_SNAPSHOT_INDICES, fetchGlobalIndices, type GlobalIndexQuote } from './global';
+import { fetchRiskPool, fetchRiskPoolQuotes, type RiskPoolFile, type RiskPoolQuote } from './riskpool';
 import {
   DEFAULT_SETTINGS, applyIndexPrefs, dedupeWatch, isSeeded, loadAlerts, loadBaselineState,
-  loadDedupKeys, loadIndexPrefs, loadSettings, loadWatch, markSeeded, saveAlerts,
-  saveBaselineState, saveDedupKeys, saveIndexPrefs, saveSettings, saveWatch,
-  type IndexPrefs, type MonitorSettings,
+  loadDedupKeys, loadIndexPrefs, loadRiskHits, loadRiskSeen, loadSettings, loadWatch, markSeeded,
+  saveAlerts, saveBaselineState, saveDedupKeys, saveIndexPrefs, saveRiskHits, saveRiskSeen,
+  saveSettings, saveWatch,
+  type IndexPrefs, type MonitorSettings, type RiskHitRecord,
 } from './store';
 
 const PHASE_LABEL: Record<Phase, string> = {
@@ -143,6 +145,69 @@ export default function MonitorPage() {
     const timer = window.setInterval(() => void tick(), 60_000);
     return () => { alive = false; window.clearInterval(timer); };
   }, []);
+
+  /* ---------- 高波急跌股池（Actions 30 分钟扫描快照 + 池内个股腾讯实时价 + 当日监测记录） ---------- */
+  const [riskPool, setRiskPool] = useState<RiskPoolFile | null>(null);
+  const [riskQuotes, setRiskQuotes] = useState<Record<string, RiskPoolQuote>>({});
+  const [riskHits, setRiskHitsState] = useState<RiskHitRecord[]>(() => loadRiskHits());
+  const riskSeenRef = useRef<Record<string, string> | null>(null);
+  if (riskSeenRef.current === null) riskSeenRef.current = loadRiskSeen();
+
+  // 新快照命中 → 合并进当日监测记录（同一交易日一股只记一条，重复扫描不覆盖不改时点）
+  const mergeRiskHits = useCallback((f: RiskPoolFile) => {
+    const date = f.dataDate ?? f.generatedAt.slice(0, 10).replace(/-/g, '');
+    const c = shanghaiClock(new Date());
+    const detectedAt = `${c.date.slice(0, 4)}-${c.date.slice(4, 6)}-${c.date.slice(6, 8)} ${c.hhmm.slice(0, 2)}:${c.hhmm.slice(2, 4)}:${c.hhmmss.slice(4, 6)}`;
+    setRiskHitsState((prev) => {
+      const byKey = new Map(prev.map((r) => [r.key, r]));
+      let added = 0;
+      for (const h of f.hits) {
+        const key = `${h.code}|${date}`;
+        if (byKey.has(key)) continue;
+        byKey.set(key, {
+          key, code: h.code, name: h.name, market: h.market, date,
+          amp10: h.amp10, drop2: h.drop2, detectedAt, source: '30分钟快照',
+        });
+        added++;
+      }
+      if (added === 0) return prev;
+      return [...byKey.values()].sort((a, b) => (a.detectedAt < b.detectedAt ? 1 : -1)).slice(0, 300);
+    });
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    const tick = async () => {
+      try {
+        const f = await fetchRiskPool();
+        if (!alive) return;
+        setRiskPool(f);
+        mergeRiskHits(f);
+      } catch { /* 失败保留上一次成功值 */ }
+    };
+    void tick();
+    const timer = window.setInterval(() => void tick(), 60_000);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [mergeRiskHits]);
+
+  useEffect(() => { saveRiskHits(riskHits); }, [riskHits]);
+
+  // 池内个股实时价：腾讯批量快照 15 秒一轮（池子为空时跳过；代码列表变化时重建轮询）
+  const riskCodesKey = riskPool?.hits.map((h) => h.code).join(',') ?? '';
+  useEffect(() => {
+    if (!riskCodesKey) return;
+    let alive = true;
+    const codes = riskCodesKey.split(',');
+    const tick = async () => {
+      try {
+        const q = await fetchRiskPoolQuotes(codes);
+        if (alive && Object.keys(q).length > 0) setRiskQuotes(q);
+      } catch { /* 保留旧值 */ }
+    };
+    void tick();
+    const timer = window.setInterval(() => void tick(), 15_000);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [riskCodesKey]);
 
   /* ---------- 指数显示/排序偏好 ---------- */
   const [indexPrefs, setIndexPrefsState] = useState<IndexPrefs>(() => loadIndexPrefs());
@@ -481,6 +546,27 @@ export default function MonitorPage() {
     force();
   };
 
+  /* ---------- 高波急跌池：已读标记 / 清空记录 ---------- */
+  const markPoolRead = (code: string, date: string) => {
+    riskSeenRef.current = { ...(riskSeenRef.current ?? {}), [code]: date };
+    saveRiskSeen(riskSeenRef.current);
+    force();
+  };
+  const markAllPoolRead = () => {
+    if (riskDataDate === null) return;
+    const seen = { ...(riskSeenRef.current ?? {}) };
+    for (const r of riskHits) if (r.date === riskDataDate) seen[r.code] = riskDataDate;
+    riskSeenRef.current = seen;
+    saveRiskSeen(seen);
+    force();
+  };
+  const clearRiskRecords = () => {
+    if (!window.confirm('清空高波急跌监测记录？\n仅隐藏历史；池内仍在的个股会在下一轮快照重新记录一次。')) return;
+    setRiskHitsState([]);
+    saveRiskHits([]);
+    force();
+  };
+
   /* ---------- 派生视图 ---------- */
   const clockNow = shanghaiClock(new Date());
   // 今日累计预警金额：同一天的全部预警记录求和（去重键保证同一分钟只记一条，不会重复计）
@@ -609,6 +695,20 @@ export default function MonitorPage() {
   const visibleIndexCards = applyIndexPrefs(indexCards, indexPrefs);
   const indexGenText = globalFile?.generatedAt ? globalFile.generatedAt.slice(11, 19) : null;
   const hiddenIndexCount = indexPrefs.hidden.length;
+  /* ---------- 高波急跌池派生 ---------- */
+  const riskHitsByCode = useMemo(() => {
+    const m = new Map<string, RiskHitRecord>();
+    for (const r of riskHits) if (!m.has(r.code)) m.set(r.code, r);
+    return m;
+  }, [riskHits]);
+  const riskSeen = riskSeenRef.current ?? {};
+  const riskDataDate = riskPool?.dataDate ?? null;
+  // 未读 = 本轮数据日新记录且未标已读（历史日期的记录不计未读）
+  const riskUnreadCount = riskHits.filter(
+    (r) => riskDataDate !== null && r.date === riskDataDate && (riskSeen[r.code] ?? '') !== riskDataDate,
+  ).length;
+  const riskGenText = riskPool ? riskPool.generatedAt.slice(5, 16) : null;
+
   // 管理列表：可见在前（当前顺序），隐藏的追加在后
   const mgmtIndexCards = [...visibleIndexCards, ...indexCards.filter((c) => indexPrefs.hidden.includes(c.id))];
   const moveIndexCard = (id: string, dir: -1 | 1) => {
@@ -961,9 +1061,24 @@ export default function MonitorPage() {
       </div>
       </div>
 
+      {/* 底部池子：高波急跌股（近10日振幅>40% 且 近2日跌幅>15%，剔 ST/退）*/}
+      <PoolSection
+        riskPool={riskPool}
+        riskGenText={riskGenText}
+        riskDataDate={riskDataDate}
+        riskQuotes={riskQuotes}
+        riskHits={riskHits}
+        riskHitsByCode={riskHitsByCode}
+        riskSeen={riskSeen}
+        riskUnreadCount={riskUnreadCount}
+        onMarkRead={markPoolRead}
+        onMarkAllRead={markAllPoolRead}
+        onClearRecords={clearRiskRecords}
+      />
+
       {/* 边界说明 */}
       <footer className="mt-4 rounded-xl border border-stone-200 bg-ivory-card/70 px-4 py-3 text-xs leading-relaxed text-ink-muted">
-        免费数据源与部署边界（如实标注）：行情来自腾讯 qt.gtimg.cn 公开快照与新浪公开分钟 K，均为免费接口，延迟与限流以源为准；法定节假日无法离线判定，以行情源日期为准；顶部指数仅作行情展示不参与预警，ETF 按基金自身成交额监控；本页部署于 GitHub Pages 静态托管，监控仅在本页打开时运行，关闭页面即停止——如需常驻后台监控，请在本机以本地服务方式运行（说明见 README）。
+        免费数据源与部署边界（如实标注）：行情来自腾讯 qt.gtimg.cn 公开快照与新浪公开分钟 K，均为免费接口，延迟与限流以源为准；法定节假日无法离线判定，以行情源日期为准；顶部指数仅作行情展示不参与预警，ETF 按基金自身成交额监控；本页部署于 GitHub Pages 静态托管，监控仅在本页打开时运行，关闭页面即停止——如需常驻后台监控，请在本机以本地服务方式运行（说明见 README）。底部高波急跌池：全 A 日 K 由 GitHub Actions 每 30 分钟服务端扫描（东财数据，腾讯兑底），池内最新价/今日涨跌为腾讯实时快照，其余指标为收盘后口径（盘中振幅/跌幅以最近收盘日为准）。
       </footer>
 
       {/* 添加对话框 */}
@@ -1250,4 +1365,161 @@ function miniLine(values: number[]): string | null {
   const lo = Math.min(...values);
   const range = Math.max(...values) - lo || 1;
   return values.map((v, i) => `${(i / (values.length - 1)) * 118 + 1},${38 - 34 * ((v - lo) / range)}`).join(' ');
+}
+
+/* ---------- 高波急跌池（底部） ---------- */
+
+interface PoolSectionProps {
+  riskPool: RiskPoolFile | null;
+  riskGenText: string | null;
+  riskDataDate: string | null;
+  riskQuotes: Record<string, RiskPoolQuote>;
+  riskHits: RiskHitRecord[];
+  riskHitsByCode: Map<string, RiskHitRecord>;
+  riskSeen: Record<string, string>;
+  riskUnreadCount: number;
+  onMarkRead: (code: string, date: string) => void;
+  onMarkAllRead: () => void;
+  onClearRecords: () => void;
+}
+
+function PoolSection(p: PoolSectionProps) {
+  const { riskPool } = p;
+  const hits = riskPool?.hits ?? [];
+  const c = riskPool?.criteria;
+  const fmtDate = (d: string | null) => (d && d.length === 8 ? `${d.slice(4, 6)}-${d.slice(6, 8)}` : '—');
+  return (
+    <section className="mt-3 overflow-hidden rounded-2xl border border-gold-hair/60 bg-ivory-card shadow-card">
+      {/* 池头：标题 + 口径 + 采集状态 */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-gold-hair/60 bg-[#faf7f0]/60 px-4 py-3">
+        <h2 className="font-serif text-[16px] font-bold text-ink">
+          高波急跌池
+          <span className="ml-2 text-[11px] font-normal text-ink-muted">Risk Pool</span>
+        </h2>
+        <span className="rounded-md bg-[#ffedeb] px-2 py-0.5 text-[11px] font-medium text-[#d44333] border border-[#f3c8c4]">
+          近{c?.amplitudeWindow ?? 10}日振幅&gt;{c?.amplitudePct ?? 40}% 且 近{c?.dropWindow ?? 2}日跌幅&gt;{c?.dropPct ?? 15}% · 剔 ST/退
+        </span>
+        <span className="num text-[11px] text-ink-muted">
+          {riskPool
+            ? `全A扫描 ${riskPool.scanned.evaluated}/${riskPool.scanned.total} 只（剔ST ${riskPool.scanned.stRemoved}） · 数据日 ${fmtDate(riskPool.dataDate)} · 采集 ${p.riskGenText ?? '—'}`
+            : '等待 Actions 首次采集（交易日 09:15–15:00 每 30 分钟）'}
+        </span>
+        <span className="ml-auto inline-flex items-center gap-2.5">
+          <span className="num text-[11px] text-ink-muted">池内 <b className="text-gold-deep">{hits.length}</b> 只 · 今日记录 <b className="text-gold-deep">{p.riskHits.filter((r) => riskPool && r.date === (riskPool.dataDate ?? '')).length}</b> 条</span>
+          {p.riskUnreadCount > 0 && (
+            <button
+              onClick={p.onMarkAllRead}
+              className="rounded-md border border-gold bg-gold-soft px-2.5 py-1 text-xs font-medium text-gold-deep hover:border-gold-deep"
+            >
+              全部标为已读（{p.riskUnreadCount}）
+            </button>
+          )}
+        </span>
+      </div>
+
+      {riskPool === null ? (
+        <p className="py-8 text-center text-sm text-ink-muted">
+          等待首次采集完成。全 A 约 5400 只需逐只取日 K 计算，单轮约 5–15 分钟；完成后本池自动出现。
+        </p>
+      ) : hits.length === 0 ? (
+        <p className="py-8 text-center text-sm text-ink-muted">
+          当前无个股同时满足「近10日振幅&gt;40% 且 近2日跌幅&gt;15%」（数据日 {fmtDate(riskPool.dataDate)}，已扫 {riskPool.scanned.evaluated} 只）。
+        </p>
+      ) : (
+        <div className="grid gap-0 lg:grid-cols-[minmax(0,1fr)_330px]">
+          {/* 左：池内个股表（实时价格列） */}
+          <div className="overflow-x-auto lg:border-r border-gold-hair/40">
+            <table className="w-full whitespace-nowrap text-[13px]">
+              <thead>
+                <tr className="bg-[#faf7f0] text-right text-xs text-ink-muted">
+                  <th className="px-4 py-2.5 text-left font-normal">股票</th>
+                  <th className="px-3 py-2.5 font-normal">最新价</th>
+                  <th className="px-3 py-2.5 font-normal">今日涨跌</th>
+                  <th className="px-3 py-2.5 font-normal">近10日振幅</th>
+                  <th className="px-3 py-2.5 font-normal">近2日跌幅</th>
+                  <th className="px-3 py-2.5 font-normal">首见时间</th>
+                  <th className="px-3 py-2.5 font-normal"> </th>
+                </tr>
+              </thead>
+              <tbody className="num">
+                {hits.map((h) => {
+                  const q = p.riskQuotes[h.code] ?? null;
+                  const rec = p.riskHitsByCode.get(h.code);
+                  const unread = rec && p.riskDataDate !== null && rec.date === p.riskDataDate && (p.riskSeen[h.code] ?? '') !== p.riskDataDate;
+                  return (
+                    <tr key={h.code} className={`border-t border-[#f0e9dc] ${unread ? 'bg-[#fff8f0]' : 'hover:bg-[#fffcf3]'}`}>
+                      <td className="px-4 py-2.5 text-left">
+                        <b className="font-semibold text-ink">
+                          {unread && <span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-[#d44333] align-middle" aria-label="新" />}
+                          {h.name}
+                        </b>
+                        <div className="text-xs text-ink-muted">{h.code} · {h.market === 'SH' ? '沪' : '深'}</div>
+                      </td>
+                      <td className="px-3 py-2.5 text-right text-ink">{q ? q.price.toFixed(2) : <span className="text-ink-muted">—</span>}</td>
+                      <td className={`px-3 py-2.5 text-right ${q ? (q.pct > 0 ? 'text-up' : q.pct < 0 ? 'text-down' : 'text-ink-muted') : 'text-ink-muted'}`}>
+                        {q ? `${q.pct > 0 ? '+' : ''}${q.pct.toFixed(2)}%` : '—'}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-medium text-gold-deep">+{h.amp10.toFixed(1)}%</td>
+                      <td className="px-3 py-2.5 text-right font-semibold text-down">−{h.drop2.toFixed(1)}%</td>
+                      <td className="px-3 py-2.5 text-right text-xs text-ink-muted">
+                        {rec ? rec.detectedAt.slice(5, 16) : '—'}
+                      </td>
+                      <td className="px-3 py-2.5 text-right">
+                        {unread && rec && (
+                          <button
+                            onClick={() => p.onMarkRead(h.code, rec.date)}
+                            className="rounded border border-stone-300/80 px-1.5 py-0.5 text-xs text-ink-soft hover:border-gold hover:text-gold-deep"
+                          >
+                            标已读
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {/* 右：当日监测记录（同一交易日一股只记一次） */}
+          <div className="flex min-h-0 flex-col bg-[#fcfaf5]">
+            <div className="flex items-center justify-between border-b border-gold-hair/40 px-4 py-2.5">
+              <b className="text-[13px] text-ink">监测记录</b>
+              <span className="flex items-center gap-2">
+                <span className="text-[11px] text-ink-muted">当日一股一条</span>
+                <button onClick={p.onClearRecords} className="text-xs text-ink-muted hover:text-up">清空</button>
+              </span>
+            </div>
+            <div className="alerts-scroll max-h-[420px] min-h-0 flex-1 overflow-y-auto px-4">
+              {(() => {
+                const date = p.riskDataDate;
+                const todays = date !== null ? p.riskHits.filter((r) => r.date === date) : [];
+                if (todays.length === 0) {
+                  return <p className="py-6 text-center text-xs text-ink-muted">今日暂无记录；池内个股首次被扫出时这里会记一条。</p>;
+                }
+                return todays.map((r) => (
+                  <article key={r.key} className="border-b border-[#f0e9dc] py-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <b className="text-[13px] text-ink">{r.name} <span className="num text-ink-muted">{r.code}</span></b>
+                      <b className="num text-[13px] text-down">−{r.drop2.toFixed(1)}%</b>
+                    </div>
+                    <small className="num mt-0.5 block text-xs text-ink-muted">
+                      {r.date.slice(4, 6)}-{r.date.slice(6, 8)} · 振幅 +{r.amp10.toFixed(1)}% · {r.detectedAt.slice(11)} 首见
+                    </small>
+                    <small className="mt-0.5 block text-xs">
+                      <span className="rounded bg-gold-soft px-1.5 py-0.5 text-gold-ink">30分钟快照</span>
+                      <span className="ml-1.5 text-ink-muted">{r.source}</span>
+                    </small>
+                  </article>
+                ));
+              })()}
+            </div>
+          </div>
+        </div>
+      )}
+      <footer className="border-t border-[#f0e9dc] px-4 py-2.5 text-xs text-ink-muted">
+        口径：振幅 = 近10个交易日区间最高价/区间最低价 − 1；跌幅 = 1 − 最新收盘/2个交易日前收盘（均前复权，剔除ST/*ST/退市整理股）。盘中扫描时「最新收盘」为上一交易日，当日新跌不会在盘中提前入选，收盘后下一轮快照覆盖。
+      </footer>
+    </section>
+  );
 }

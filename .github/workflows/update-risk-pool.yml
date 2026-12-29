@@ -1,0 +1,74 @@
+name: Update risk pool
+
+# 高波急跌股池（近10日振幅>40% 且 近2日跌幅>15%，剔 ST/退）：
+# 全 A 5000+ 只需逐只拉日 K，浏览器端不可行，由 Actions 服务端采集
+# 东财全 A 日 K（腾讯兜底）→ public/data/risk-pool.json 提交；push 连带触发 Pages 部署。
+# 每 30 分钟一档（分钟位 16/46 错开整点拥挤）；非交易时段不跑。
+on:
+  schedule:
+    - cron: '16,46 0-7 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: risk-pool
+  cancel-in-progress: true
+
+jobs:
+  update:
+    outputs:
+      committed: ${{ steps.commit.outputs.committed }}
+    timeout-minutes: 40
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Self test (criteria)
+        run: node scripts/update-risk-pool.cjs --self-test
+      - name: Collect risk pool
+        run: node scripts/update-risk-pool.cjs
+      - name: Commit if changed
+        id: commit
+        run: |
+          git add public/data/risk-pool.json
+          if git diff --cached --quiet; then
+            echo "no change, skip commit"
+            echo "committed=false" >> "$GITHUB_OUTPUT"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "chore: 高波急跌股池快照 $(date -u +%FT%TZ)"
+            git push
+            echo "committed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  # GITHUB_TOKEN 的 push 不触发 Deploy workflow，有新数据时在本 workflow 内直接部署 Pages
+  deploy:
+    needs: update
+    if: needs.update.outputs.committed == 'true'
+    concurrency:
+      group: pages
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    steps:
+      # 必须拉 main 最新 tip（含 update job 刚提交的数据快照），否则部署旧 JSON（off-by-one）
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+      - uses: actions/deploy-pages@v4

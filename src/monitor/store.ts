@@ -121,6 +121,51 @@ export function saveBaselineState(state: BaselineState): void {
   writeJson(STATE_KEY, state);
 }
 
+/* ---------- 高波急跌股池（监测记录 + 已读标记） ---------- */
+
+const RISKHIT_KEY = 'mon_v1_riskHits';
+const RISKSEEN_KEY = 'mon_v1_riskSeen';
+
+export interface RiskHitRecord {
+  /** 去重/排序键：code|date（date 为触发时采集文件的 dataDate） */
+  key: string;
+  code: string;
+  name: string;
+  market: 'SH' | 'SZ';
+  date: string;        // 触发时股池数据的交易日 yyyyMMdd
+  amp10: number;       // 近10日振幅 %
+  drop2: number;       // 近2日跌幅 %
+  /** 检测时间（上海 yyyy-MM-dd HH:mm:ss） */
+  detectedAt: string;
+  /** 采集口径：cron（每30分钟收盘/盘中快照） */
+  source: string;
+}
+
+export function loadRiskHits(): RiskHitRecord[] {
+  const r = readJson<RiskHitRecord[]>(RISKHIT_KEY);
+  if (!r || !Array.isArray(r)) return [];
+  return r
+    .filter((x) => x && typeof x.key === 'string' && /^\d{6}$/.test(String(x.code)))
+    .sort((a, b) => (a.detectedAt < b.detectedAt ? 1 : -1))
+    .slice(0, 300);
+}
+
+export function saveRiskHits(records: RiskHitRecord[]): void {
+  writeJson(RISKHIT_KEY, records.slice(0, 300));
+}
+
+/** 已读标记：Record<code, date>，股池里该股消失（或日期变更）后不再保留 */
+export function loadRiskSeen(): Record<string, string> {
+  const s = readJson<Record<string, string>>(RISKSEEN_KEY);
+  return s && typeof s === 'object' ? s : {};
+}
+
+export function saveRiskSeen(seen: Record<string, string>): void {
+  // 只保留最近 500 只，防无限增长
+  const entries = Object.entries(seen).slice(-500);
+  writeJson(RISKSEEN_KEY, Object.fromEntries(entries));
+}
+
 /* ---------- 顶部指数显示/排序偏好 ---------- */
 
 const INDEXPREFS_KEY = 'mon_v1_indexprefs';
