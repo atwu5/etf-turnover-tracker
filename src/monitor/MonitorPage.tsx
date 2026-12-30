@@ -786,8 +786,8 @@ export default function MonitorPage() {
         </div>
       </section>
 
-      {/* 市场概况 + 每日上涨家数 + 大盘成交额 + 大盘资金：四栏同高平齐（自适应内容宽 + 柱状图弹性 + 资金流弹性） */}
-      <div className="mt-3 grid items-stretch gap-3 xl:grid-cols-[auto_auto_auto_minmax(0,1fr)]">
+      {/* 市场概况 + 每日上涨家数 + 大盘成交额 + 大盘资金：四栏同高平齐；两个图表栏等宽（各占剩余一半） */}
+      <div className="mt-3 grid items-stretch gap-3 xl:grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,1fr)]">
         <article className="flex flex-col justify-between rounded-2xl border border-gold-hair/60 bg-ivory-card p-3 shadow-card">
           <div>
             <b className="text-[13px] text-ink">全A涨跌家数</b>
@@ -813,7 +813,7 @@ export default function MonitorPage() {
             <span className="whitespace-nowrap text-[11px] text-ink-muted">近1月 · 22交易日</span>
           </div>
           {breadthHist ? <BreadthHistChart days={breadthHist.days} /> : (
-            <p className="flex h-[86px] items-center justify-center text-xs text-ink-muted">等待首次采集（股池扫描顺带统计）</p>
+            <p className="flex h-[44px] items-center justify-center text-xs text-ink-muted">等待首次采集（股池扫描顺带统计）</p>
           )}
         </section>
         <article className="flex flex-col justify-between rounded-2xl border border-gold-hair/60 bg-ivory-card p-3 shadow-card">
@@ -1327,10 +1327,10 @@ function FlowChart({ days }: { days: FlowDay[] }) {
   const tipLeft = hover !== null ? ((gap + hover * (bw + gap)) + bw / 2) / W * 100 : 0;
   return (
     <div className="relative mt-1.5" onMouseLeave={() => setHover(null)}>
-      {/* 上：成交额（柱状图，金色） */}
+      {/* 上：成交额（柱状图，金色）——高度减半 */}
       <div className="flex items-center gap-2">
         <small className="w-[86px] shrink-0 text-[11px] text-ink-muted">成交总额（亿）</small>
-        <svg viewBox={`0 0 ${W} 60`} className="h-[44px] w-full" preserveAspectRatio="none">
+        <svg viewBox={`0 0 ${W} 60`} className="h-[26px] w-full" preserveAspectRatio="none">
           {recent.map((d, i) => {
             const h = Math.max(2, (d.turnoverYi / maxTurnover) * 58);
             const x = gap + i * (bw + gap);
@@ -1346,10 +1346,10 @@ function FlowChart({ days }: { days: FlowDay[] }) {
           })}
         </svg>
       </div>
-      {/* 下：主力净流入（逐日数字，红+/绿-，亿口径；百分比定位与上方柱图对齐） */}
-      <div className="mt-1 flex items-center gap-2">
+      {/* 下：主力净流入（逐日数字，红+/绿-，亿口径；百分比定位与上方柱图对齐）——高度减半 */}
+      <div className="mt-0.5 flex items-center gap-2">
         <small className="w-[86px] shrink-0 text-[11px] text-ink-muted">主力净流入（亿）</small>
-        <div className="relative h-[32px] w-full">
+        <div className="relative h-[16px] w-full">
           {recent.map((d, i) => {
             const x = gap + i * (bw + gap);
             const v = d.mainNetYi;
@@ -1364,7 +1364,7 @@ function FlowChart({ days }: { days: FlowDay[] }) {
                 {v === null ? (
                   <span className="num text-[10px] leading-none text-ink-muted">—</span>
                 ) : (
-                  <span className={`num text-[10px] font-semibold leading-none ${v >= 0 ? 'text-up' : 'text-down'}`}>
+                  <span className={`num text-[9px] font-semibold leading-none ${v >= 0 ? 'text-up' : 'text-down'}`}>
                     {v >= 0 ? '+' : '−'}{Math.abs(v) >= 100 ? Math.round(Math.abs(v)) : parseFloat(Math.abs(v).toFixed(1))}
                   </span>
                 )}
@@ -1398,13 +1398,13 @@ function BreadthHistChart({ days }: { days: { date: string; up: number; down: nu
   const W = 1000;
   const gap = n > 12 ? 5 : 8;
   const bw = (W - (n + 1) * gap) / n;
-  const H = 86;
+  const H = 44;
   const hovered = hover !== null ? recent[hover] : null;
   const fmtDate = (d: string) => `${d.slice(4, 6)}-${d.slice(6, 8)}`;
   // 多数日上涨（up>down）画红柱，多数日下跌画绿柱，一眼看多空分布
   return (
     <div className="relative mt-1.5" onMouseLeave={() => setHover(null)}>
-      <svg viewBox={`0 0 ${W} ${H}`} className="h-[86px] w-full" preserveAspectRatio="none">
+      <svg viewBox={`0 0 ${W} ${H}`} className="h-[44px] w-full" preserveAspectRatio="none">
         {/* 半高参考线：涨跌各半的分界 */}
         <line x1={0} x2={W} y1={H / 2} y2={H / 2} stroke="#e8dfc9" strokeWidth="1" strokeDasharray="4 4" />
         {recent.map((d, i) => {
