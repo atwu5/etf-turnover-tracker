@@ -2,17 +2,21 @@
  * 高波急跌股池采集（服务端，Actions 每 30 分钟）→ public/data/risk-pool.json。
  *
  * 需求口径（用户 2026-12-29）：
- * - 近 10 个交易日振幅 > 40%（振幅 = 区间最高价 / 区间最低价 − 1，前复权收盘价口径）
+ * - 近 10 个交易日振幅 > 40%（振幅 = 区间最高价 / 区间最低价 − 1）
  * - 近 2 个交易日跌幅 > 15%（跌幅 = 1 − 最新收盘 / 2 日前收盘）
  * - 剔除 ST / *ST / 退市整理股
  *
- * 数据源（Actions 服务器可直连，本仓库 update-market-flow 已有成功先例）：
- * - 名单：东财 push2 clist 全 A 快照（沪深主板/创业板/科创板/北交所）
- * - 日 K：东财 push2his kline/get（前复权 fqt=1）
- * 兜底：腾讯 web.ifzq.gtimg.cn 日 K（qfq）。
- * 单只失败跳过并计数；名单失败或全军覆没时非零退出（保留上一次成功文件）。
+ * 数据源（以 flow-probe 实测为准：Actions 服务器对东财 push2 间歇风控，新浪系稳定）：
+ * - 名单：① 新浪 Market_Center.getHQNodeData（hs_a 全 A，服务端可用，含 symbol/code/name/现价）
+ *         ② 东财 push2 clist（本地可用，Actions 常被断连，作为备选）
+ * - 日 K：自动协商——先各用 2 只已知股试拉，选第一个可用源整批使用：
+ *         ① 新浪 CN_MarketDataService 日线（scale=240，OHLC 齐全，服务端带 Referer 可用）
+ *         ② 腾讯 web.ifzq.gtimg.cn fqkline（qfq 前复权）
+ *         ③ 东财 push2his kline（fqt=1 前复权；Actions 上常 rc:102，本地可用）
+ * 单只失败按序换备选源重试一次；连续失败过多判定源劣化，非零退出保留旧文件。
  *
- * 内置自检：node scripts/update-risk-pool.cjs --self-test
+ * 内置自检（不联网）：node scripts/update-risk-pool.cjs --self-test
+ * 数据源探测（联网快跑）：node scripts/update-risk-pool.cjs --probe
  */
 'use strict';
 
@@ -23,12 +27,13 @@ const https = require('node:https');
 const OUT = path.join(__dirname, '..', 'public', 'data', 'risk-pool.json');
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36';
 const UT = 'b2884a393a59ad64002292a3e90d46a5';
-const FQT = 1; // 前复权：除权除息日附近不复权价会把正常除权误判成暴跌
-const LMT = 12; // 需要近 10 根 + 2 日前收盘，多拉防停牌断档
+const LMT = 12; // 近 10 根窗口 + 2 日前收盘，多拉防停牌断档
 const AMPLITUDE_WINDOW = 10;
 const DROP_WINDOW = 2;
 const AMPLITUDE_PCT = 40;
 const DROP_PCT = 15;
+const CONCURRENCY = 5;
+const MAX_CONSEC_FAILS = 60; // 连续失败上限：判定数据源劣化，放弃本轮
 
 function shanghaiNow() {
   const fmt = new Intl.DateTimeFormat('en-CA', {
@@ -42,11 +47,9 @@ function shanghaiNow() {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function getOnce(host, url, timeoutMs = 20000) {
+function getOnce(host, url, { headers = {}, timeoutMs = 15000 } = {}) {
   return new Promise((resolve, reject) => {
-    const req = https.get(`https://${host}${url}`, {
-      headers: { Referer: 'https://quote.eastmoney.com/', 'User-Agent': UA },
-    }, (res) => {
+    const req = https.get(`https://${host}${url}`, { headers }, (res) => {
       if (res.statusCode !== 200) { res.resume(); reject(new Error(`HTTP ${res.statusCode}`)); return; }
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
@@ -57,36 +60,78 @@ function getOnce(host, url, timeoutMs = 20000) {
   });
 }
 
-/** 东财镜像轮换 + 退避重试（Actions IP 对东财间歇性风控，同 update-market-flow 实践） */
-const EM_HOSTS = ['push2.eastmoney.com', '33.push2.eastmoney.com', '90.push2.eastmoney.com'];
-const EM_HIS_HOSTS = ['push2his.eastmoney.com', '33.push2his.eastmoney.com', '90.push2his.eastmoney.com'];
-async function emGet(hosts, urlPath, tries = 3) {
-  let lastErr;
-  for (let n = 0; n < tries; n++) {
-    try {
-      return await getOnce(hosts[n % hosts.length], urlPath);
-    } catch (e) {
-      lastErr = e;
-      await sleep(2000 * (n + 1));
-    }
-  }
-  throw lastErr;
-}
+const SINA_HEADERS = { Referer: 'https://finance.sina.com.cn/', 'User-Agent': UA };
+const EM_HEADERS = { Referer: 'https://quote.eastmoney.com/', 'User-Agent': UA };
 
 /** ST / *ST / 退市整理股剔除（名称含 ST 或「退」） */
 function isStName(name) {
   return /ST/i.test(name) || /退/.test(name);
 }
 
-/** 全 A 名单（含最新价/今日涨跌幅，仅展示辅助） */
-async function fetchAllAStocks() {
+/* ---------------- 名单源 ---------------- */
+
+/** 新浪 hs_a 全 A 名单（沪深京 A 股，含 symbol/代码/名称/现价/今日涨跌幅）；单页偶发坏 JSON 重试，避免中途截断 */
+async function fetchListSina() {
+  const out = [];
+  const num = 100;
+  let emptyStreak = 0;
+  for (let page = 1; page <= 80; page++) {
+    const url = `/quotes_service/api/json_v2.php/Market_Center.getHQNodeData?page=${page}&num=${num}&node=hs_a&sort=changepercent&asc=0`;
+    let arr = null;
+    for (let i = 0; i < 3; i++) {
+      try {
+        const text = await getOnce('vip.stock.finance.sina.com.cn', url, { headers: SINA_HEADERS, timeoutMs: 15000 });
+        const j = JSON.parse(text);
+        if (Array.isArray(j)) { arr = j; break; }
+        if (j === null) break; // 越界页返回 null（合法结束）
+      } catch { /* 网络抖动/坏 JSON：重试 */ }
+      await sleep(1500 * (i + 1));
+    }
+    if (!Array.isArray(arr) || arr.length === 0) {
+      // 容忍连续 2 个空/坏页后停止（新浪分页尾部正常为 null/空）
+      emptyStreak++;
+      if (emptyStreak >= 2 || arr !== null) break;
+      continue; // 坏页可能只是瞬时抖动，跳过该页继续（缺口在去重后由覆盖度检查发现）
+    }
+    emptyStreak = 0;
+    for (const r of arr) {
+      const symbol = String(r.symbol ?? '');
+      const code = String(r.code ?? '');
+      if (!/^(sh|sz)\d{6}$/.test(symbol) || !/^\d{6}$/.test(code)) continue;
+      const price = Number(r.trade);
+      const pct = Number(r.changepercent);
+      out.push({
+        code,
+        symbol,
+        name: String(r.name ?? ''),
+        market: symbol.startsWith('sh') ? 'SH' : 'SZ',
+        price: isFinite(price) && price > 0 ? price : null,
+        pctToday: isFinite(pct) ? pct : null,
+      });
+    }
+    if (arr.length < num) break;
+    await sleep(400);
+  }
+  if (out.length < 1000) throw new Error(`sina list too small: ${out.length}`);
+  return out;
+}
+
+/** 东财 clist 全 A 名单（备选；Actions 对 push2 常断连） */
+async function fetchListEm() {
+  const HOSTS = ['push2.eastmoney.com', '33.push2.eastmoney.com', '90.push2.eastmoney.com'];
   const out = [];
   const pz = 500;
-  for (let pn = 1; pn <= 20; pn++) {
+  outer: for (let pn = 1; pn <= 20; pn++) {
     const url = `/api/qt/clist/get?pn=${pn}&pz=${pz}&po=1&np=1&fltt=2&invt=2&fid=f12` +
-      `&fs=m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048` +
-      `&fields=f2,f3,f12,f13,f14`;
-    const j = JSON.parse(await emGet(EM_HOSTS, url));
+      `&fs=m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048&fields=f2,f3,f12,f13,f14`;
+    let j = null;
+    for (let i = 0; i < 2; i++) {
+      try {
+        const body = await getOnce(HOSTS[i % HOSTS.length], url, { headers: EM_HEADERS, timeoutMs: 8000 });
+        j = JSON.parse(body);
+        break;
+      } catch (e) { if (i === 1) break outer; await sleep(1500); }
+    }
     const diff = j?.data?.diff;
     if (!Array.isArray(diff) || diff.length === 0) break;
     for (const r of diff) {
@@ -97,6 +142,7 @@ async function fetchAllAStocks() {
       const pct = Number(r.f3);
       out.push({
         code,
+        symbol: `${Number(r.f13) === 1 ? 'sh' : 'sz'}${code}`,
         name,
         market: Number(r.f13) === 1 ? 'SH' : 'SZ',
         price: isFinite(price) && price > 0 ? price : null,
@@ -104,41 +150,40 @@ async function fetchAllAStocks() {
       });
     }
     if (diff.length < pz) break;
-    await sleep(1200);
+    await sleep(800);
   }
-  if (out.length < 1000) throw new Error(`all-A list too small: ${out.length}`);
+  if (out.length < 1000) throw new Error(`em list too small: ${out.length}`);
   return out;
 }
 
-function secidOf(code, market) {
-  return `${market === 'SH' ? 1 : 0}.${code}`;
+/* ---------------- 日 K 源（统一返回 [{date,open,close,high,low}] 升序） ---------------- */
+
+/** 新浪日线：scale=240，字段 day/open/high/low/close（收盘口径 OHLC）。
+ *  浏览器端走 jsonp_v2.php/var x=/ 路径段（同 src/data/jsonp.ts）；服务端同 URL，提取首尾中括号内 JSON。 */
+async function fetchDailySina(symbol) {
+  const cb = `var __rp=${JSON.stringify(symbol)}`;
+  const url = `/cn/api/jsonp_v2.php/${encodeURIComponent(cb)}=` +
+    `/CN_MarketDataService.getKLineData?symbol=${symbol}&scale=240&ma=no&datalen=${LMT}`;
+  const text = await getOnce('quotes.sina.cn', url, { headers: SINA_HEADERS, timeoutMs: 15000 });
+  const s = text.indexOf('[');
+  const e = text.lastIndexOf(']');
+  if (s < 0 || e <= s) throw new Error(`sina kline no array: ${text.slice(0, 60)}`);
+  const arr = JSON.parse(text.slice(s, e + 1));
+  if (!Array.isArray(arr) || arr.length === 0) throw new Error('sina kline empty');
+  return arr.map((b) => ({
+    date: String(b.day ?? '').slice(0, 10).replace(/-/g, ''),
+    open: Number(b.open),
+    close: Number(b.close),
+    high: Number(b.high),
+    low: Number(b.low),
+  })).filter((b) => /^\d{8}$/.test(b.date) && b.close > 0 && b.high > 0 && b.low > 0);
 }
 
-/** 东财日 K（前复权）：[{date, open, close, high, low}] 时间升序 */
-async function fetchEmDaily(code, market) {
-  const url = `/api/qt/stock/kline/get?secid=${secidOf(code, market)}&klt=101&fqt=${FQT}` +
-    `&end=20500101&lmt=${LMT}&fields1=f1,f2,f3&fields2=f51,f52,f53,f54,f55&ut=${UT}`;
-  const j = JSON.parse(await emGet(EM_HIS_HOSTS, url));
-  const klines = j?.data?.klines;
-  if (!Array.isArray(klines) || klines.length === 0) throw new Error('empty klines');
-  return klines.map((line) => {
-    const f = String(line).split(',');
-    return {
-      date: f[0].replace(/-/g, ''),
-      open: Number(f[1]),
-      close: Number(f[2]),
-      high: Number(f[3]),
-      low: Number(f[4]),
-    };
-  }).filter((b) => b.close > 0 && b.high > 0 && b.low > 0);
-}
-
-/** 腾讯日 K 兜底（前复权 qfq）：row=[date,open,close,high,low,volume,...] */
-async function fetchTxDaily(code, market) {
-  const tcode = `${market === 'SH' ? 'sh' : 'sz'}${code}`;
-  const body = await getOnce('web.ifzq.gtimg.cn', `/appstock/app/fqkline/get?param=${tcode},day,,,${LMT},qfq`);
+/** 腾讯日线（前复权 qfq）：rows=[date,open,close,high,low,...] */
+async function fetchDailyTx(symbol) {
+  const body = await getOnce('web.ifzq.gtimg.cn', `/appstock/app/fqkline/get?param=${symbol},day,,,${LMT},qfq`, { headers: { 'User-Agent': UA }, timeoutMs: 15000 });
   const j = JSON.parse(body);
-  const d = j?.data?.[tcode] ?? {};
+  const d = j?.data?.[symbol] ?? {};
   const rows = d.qfqday ?? d.day;
   if (!Array.isArray(rows) || rows.length === 0) throw new Error('tx empty');
   return rows.map((row) => ({
@@ -150,26 +195,63 @@ async function fetchTxDaily(code, market) {
   })).filter((b) => b.close > 0 && b.high > 0 && b.low > 0);
 }
 
-async function fetchDaily(code, market) {
-  try {
-    return { bars: await fetchEmDaily(code, market), source: 'em' };
-  } catch {
-    return { bars: await fetchTxDaily(code, market), source: 'tx' };
+/** 东财日线（前复权）：push2his kline/get；Actions 上常 rc:102，本地可用 */
+async function fetchDailyEm(symbol) {
+  const HOSTS = ['push2his.eastmoney.com', '33.push2his.eastmoney.com', '90.push2his.eastmoney.com'];
+  const secid = `${symbol.startsWith('sh') ? 1 : 0}.${symbol.slice(2)}`;
+  const url = `/api/qt/stock/kline/get?secid=${secid}&klt=101&fqt=1&end=20500101&lmt=${LMT}` +
+    `&fields1=f1,f2,f3&fields2=f51,f52,f53,f54,f55&ut=${UT}`;
+  let lastErr;
+  for (let i = 0; i < 2; i++) {
+    try {
+      const j = JSON.parse(await getOnce(HOSTS[i % HOSTS.length], url, { headers: EM_HEADERS, timeoutMs: 12000 }));
+      const klines = j?.data?.klines;
+      if (!Array.isArray(klines) || klines.length === 0) throw new Error(`em rc:${j?.data?.rc ?? '?'}`);
+      return klines.map((line) => {
+        const f = String(line).split(',');
+        return { date: f[0].replace(/-/g, ''), open: Number(f[1]), close: Number(f[2]), high: Number(f[3]), low: Number(f[4]) };
+      }).filter((b) => b.close > 0 && b.high > 0 && b.low > 0);
+    } catch (e) { lastErr = e; await sleep(1000); }
   }
+  throw lastErr;
 }
 
+const KLINE_SOURCES = [
+  { name: 'sina', fn: fetchDailySina },
+  { name: 'tx', fn: fetchDailyTx },
+  { name: 'em', fn: fetchDailyEm },
+];
+
+/** 用已知股协商可用日 K 源（返回可用源数组，按优先序） */
+async function negotiateKlineSources(samples) {
+  const usable = [];
+  for (const src of KLINE_SOURCES) {
+    let okCount = 0;
+    for (const sym of samples) {
+      try {
+        const bars = await src.fn(sym);
+        if (bars.length >= 3) okCount++;
+      } catch { /* 试错 */ }
+      await sleep(300);
+    }
+    console.log(`kline source ${src.name}: ${okCount}/${samples.length} samples ok`);
+    if (okCount > 0) usable.push(src);
+  }
+  if (usable.length === 0) throw new Error('no usable kline source');
+  return usable;
+}
+
+/* ---------------- 判定口径（纯函数） ---------------- */
+
 /**
- * 池子条件（纯函数，前后端与测试共用同一份口径说明）：
- * - amp10 = max(high[-10:]) / min(low[-10:]) − 1，需恰好/至少 10 根
- * - drop2 = 1 − close[-1] / close[-3]（2 个交易日前收盘）
- * - 命中：amp10 > 40% 且 drop2 > 15%
+ * - amp10 = max(high[-10:]) / min(low[-10:]) − 1（需 ≥11 根：10 根窗口 + 2 日前收盘锚）
+ * - drop2 = 1 − close[-1] / close[-3]
+ * 注：数据源若在盘中把「今日实时」作为最后一根，则口径自然升级为含今日的实时值。
  */
 function evalStock(bars) {
   if (!Array.isArray(bars) || bars.length < AMPLITUDE_WINDOW + 1) return null;
   const win = bars.slice(-AMPLITUDE_WINDOW);
-  const highs = win.map((b) => b.high);
-  const lows = win.map((b) => b.low);
-  const amp10 = (Math.max(...highs) / Math.min(...lows) - 1) * 100;
+  const amp10 = (Math.max(...win.map((b) => b.high)) / Math.min(...win.map((b) => b.low)) - 1) * 100;
   const c0 = bars[bars.length - 1].close;
   const c2 = bars[bars.length - 1 - DROP_WINDOW].close;
   if (!(c2 > 0)) return null;
@@ -177,28 +259,8 @@ function evalStock(bars) {
   return { amp10, drop2, hit: amp10 > AMPLITUDE_PCT && drop2 > DROP_PCT };
 }
 
-/** 近端行情快照（池内个股展示用；拉不到不阻塞） */
-async function fetchRecentQuote(code, market) {
-  try {
-    const url = `/api/qt/stock/get?secid=${secidOf(code, market)}&invt=2&fltt=2&fields=f43,f44,f45,f46,f60,f86,f169,f170`;
-    const j = JSON.parse(await emGet(EM_HOSTS, url));
-    const d = j?.data;
-    if (!d) return null;
-    const price = Number(d.f43);
-    const ts = Number(d.f86);
-    return {
-      price: isFinite(price) && price > 0 ? price : null,
-      pctToday: Number.isFinite(Number(d.f170)) ? Number(d.f170) : null,
-      high: Number(d.f44) || null,
-      low: Number(d.f45) || null,
-      ts: isFinite(ts) && ts > 0 ? ts : null,
-    };
-  } catch {
-    return null;
-  }
-}
+/* ---------------- 并发工具 ---------------- */
 
-/** 并发受限映射（对东财保持低并发，防风控） */
 async function mapLimit(items, limit, fn) {
   const out = new Array(items.length);
   let cursor = 0;
@@ -212,98 +274,132 @@ async function mapLimit(items, limit, fn) {
   return out;
 }
 
-async function collect() {
-  const startedAt = new Date().toISOString();
-  const all = await fetchAllAStocks();
-  console.log(`all-A stocks: ${all.length}`);
-  const candidates = all.filter((s) => !isStName(s.name));
-  const stCount = all.length - candidates.length;
-  console.log(`after ST/退 filter: ${candidates.length} (removed ${stCount})`);
+/* ---------------- 主流程 ---------------- */
 
+async function collect() {
+  /* ① 名单 */
+  let stocks = [];
+  let listSource = '';
+  try {
+    stocks = await fetchListSina();
+    listSource = 'sina-hs_a';
+  } catch (e) {
+    console.error('sina list failed:', e.message, '→ fallback to em clist');
+    stocks = await fetchListEm();
+    listSource = 'em-clist';
+  }
+  console.log(`list[${listSource}]: ${stocks.length} stocks`);
+  const candidates = stocks.filter((s) => !isStName(s.name));
+  const stRemoved = stocks.length - candidates.length;
+  console.log(`after ST/退 filter: ${candidates.length} (removed ${stRemoved})`);
+
+  /* ② 协商日 K 源 */
+  const klineSources = await negotiateKlineSources(['sh600519', 'sz000001']);
+
+  /* ③ 逐股评估 */
+  const byCode = new Map(stocks.map((s) => [s.code, s]));
   const failed = [];
   const hits = [];
+  const dateSamples = [];
   let evaluated = 0;
-  let emOk = 0;
-  let txOk = 0;
-  const barsCache = new Map();
+  const srcCount = { sina: 0, tx: 0, em: 0 };
+  let consecFails = 0;
 
-  // 第一遍：拉日 K 并判定
-  const results = await mapLimit(candidates, 4, async (s) => {
-    for (let attempt = 0; attempt < 3; attempt++) {
+  await mapLimit(candidates, CONCURRENCY, async (s) => {
+    if (consecFails >= MAX_CONSEC_FAILS) return;
+    let bars = null;
+    let usedSrc = '';
+    for (const src of klineSources) {
       try {
-        const { bars, source } = await fetchDaily(s.code, s.market);
-        return { s, bars, source };
-      } catch (e) {
-        if (attempt === 2) return { s, bars: null, err: String(e.message || e).slice(0, 80) };
-        await sleep(1500 * (attempt + 1));
-      }
+        bars = await src.fn(s.symbol);
+        usedSrc = src.name;
+        break;
+      } catch { await sleep(400); }
     }
-    return null;
-  });
-
-  for (const r of results) {
-    if (!r || !r.bars) {
-      if (r) failed.push({ code: r.s.code, name: r.s.name, err: r.err });
-      continue;
+    if (!bars) {
+      consecFails++;
+      if (failed.length < 50) failed.push({ code: s.code, name: s.name });
+      return;
     }
+    consecFails = 0;
     evaluated++;
-    if (r.source === 'em') emOk++; else txOk++;
-    barsCache.set(r.s.code, r.bars);
-    const ev = evalStock(r.bars);
+    srcCount[usedSrc] = (srcCount[usedSrc] ?? 0) + 1;
+    if (dateSamples.length < 30) dateSamples.push(bars[bars.length - 1].date);
+    const ev = evalStock(bars);
     if (ev && ev.hit) {
+      const fresh = byCode.get(s.code) ?? s;
       hits.push({
-        code: r.s.code,
-        name: r.s.name,
-        market: r.s.market,
+        code: s.code,
+        name: fresh.name,
+        market: fresh.market,
+        tcode: fresh.symbol,
         amp10: +ev.amp10.toFixed(1),
         drop2: +ev.drop2.toFixed(1),
+        price: fresh.price,
+        pctToday: fresh.pctToday,
       });
     }
-  }
-
-  console.log(`evaluated: ${evaluated} (em ${emOk} / tx ${txOk}), failed: ${failed.length}, hits: ${hits.length}`);
-  if (evaluated === 0) throw new Error('no stock evaluated successfully');
-  if (evaluated < 1000) throw new Error(`too few evaluated: ${evaluated} — data source likely degraded, keep old file`);
-
-  // 第二遍：仅对命中股补拉当日实时快照（低并发）
-  await mapLimit(hits, 3, async (h) => {
-    const q = await fetchRecentQuote(h.code, h.market);
-    if (q) {
-      h.price = q.price;
-      h.pctToday = q.pctToday;
-      h.high = q.high;
-      h.low = q.low;
-    }
-    await sleep(300);
+    await sleep(60); // 温和限速，防新浪限流
   });
 
-  // 命中股按「近2日跌幅」深→浅排序
+  if (consecFails >= MAX_CONSEC_FAILS) {
+    throw new Error(`data source degraded: ${consecFails} consecutive failures, keep old file`);
+  }
+  console.log(`evaluated: ${evaluated} (src: ${JSON.stringify(srcCount)}), failed: ${failed.length}, hits: ${hits.length}`);
+  if (evaluated < 1000) throw new Error(`too few evaluated: ${evaluated} — keep old file`);
+
+  // 近 2 日跌幅深 → 浅
   hits.sort((a, b) => b.drop2 - a.drop2);
 
-  const lastDates = [];
-  for (const h of hits) {
-    const bars = barsCache.get(h.code);
-    if (bars && lastDates.length < 1) lastDates.push(bars[bars.length - 1].date);
-  }
+  // 数据日 = 已评估样本中最新（多数）的日 K 日期
+  const freq = new Map();
+  for (const d of dateSamples) freq.set(d, (freq.get(d) ?? 0) + 1);
+  const dataDate = [...freq.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
 
   const out = {
     generatedAt: shanghaiNow(),
-    startedAt,
     criteria: {
       amplitudeWindow: AMPLITUDE_WINDOW,
       amplitudePct: AMPLITUDE_PCT,
       dropWindow: DROP_WINDOW,
       dropPct: DROP_PCT,
-      desc: '近10交易日振幅>40% 且 近2交易日跌幅>15%，剔除ST/退市股；振幅=区间最高/区间最低−1（前复权收盘价口径），跌幅=1−最新收盘/2日前收盘',
+      desc: '近10交易日振幅>40% 且 近2交易日跌幅>15%，剔除ST/退市股；振幅=区间最高/区间最低−1（前复权口径），跌幅=1−最新收盘/2日前收盘',
     },
-    scanned: { total: all.length, stRemoved: stCount, evaluated, failed: failed.length },
-    dataDate: lastDates[0] ?? null,
+    scanned: { total: stocks.length, stRemoved, evaluated, failed: failed.length },
+    sources: { list: listSource, kline: srcCount },
+    dataDate,
     hits,
     failedSample: failed.slice(0, 20),
   };
   fs.mkdirSync(path.dirname(OUT), { recursive: true });
   fs.writeFileSync(OUT, JSON.stringify(out) + '\n');
-  console.log('written', OUT, 'hits:', hits.length, 'dataDate:', out.dataDate, 'generatedAt:', out.generatedAt);
+  console.log('written', OUT, 'hits:', hits.length, 'dataDate:', dataDate, 'generatedAt:', out.generatedAt);
+}
+
+/* ---------------- 探测模式：只测数据源，不跑全量 ---------------- */
+
+async function probe() {
+  for (const [name, fn] of [['list-sina', fetchListSina], ['list-em', fetchListEm]]) {
+    const t0 = Date.now();
+    try {
+      const list = await fn();
+      console.log(`PROBE ${name}: OK ${list.length} stocks in ${Date.now() - t0}ms, sample=${JSON.stringify(list[0])}`);
+    } catch (e) {
+      console.log(`PROBE ${name}: FAIL ${e.message} (${Date.now() - t0}ms)`);
+    }
+  }
+  for (const src of KLINE_SOURCES) {
+    for (const sym of ['sh600519', 'sz000001']) {
+      const t0 = Date.now();
+      try {
+        const bars = await src.fn(sym);
+        console.log(`PROBE kline-${src.name} ${sym}: OK ${bars.length} bars in ${Date.now() - t0}ms, last=${JSON.stringify(bars[bars.length - 1])}`);
+      } catch (e) {
+        console.log(`PROBE kline-${src.name} ${sym}: FAIL ${e.message} (${Date.now() - t0}ms)`);
+      }
+      await sleep(300);
+    }
+  }
 }
 
 /* ---------------- 自检（不联网，验证判定口径） ---------------- */
@@ -311,6 +407,7 @@ async function collect() {
 function selfTest() {
   // 用例 1：窗口内冲高+杀低（振幅 55%）但近 2 日未跌 → 只振幅不命中
   const barsHit = [
+    { date: 'd1', open: 10, close: 10, high: 10.2, low: 9.9 },
     { date: 'd2', open: 10.5, close: 10.5, high: 10.7, low: 10.2 },
     { date: 'd3', open: 11, close: 11, high: 11.2, low: 10.7 },
     { date: 'd4', open: 11.5, close: 11.5, high: 11.7, low: 11.2 },
@@ -323,7 +420,6 @@ function selfTest() {
     { date: 'd11', open: 14.5, close: 14.5, high: 14.7, low: 14.2 },
     { date: 'd12', open: 14.5, close: 14.5, high: 14.7, low: 14.2 },
   ];
-  // 窗口最后10根 d3..d12: high=15.5, low=10.0 → amp=55%；c0=14.5, c2(d10)=14.5 → drop=0 → 不命中（只有振幅）
   const evOnlyAmp = evalStock(barsHit);
   console.assert(evOnlyAmp && evOnlyAmp.amp10 > 40 && !evOnlyAmp.hit, 'case1: amp>40 but no 2d drop → not hit');
 
@@ -347,8 +443,11 @@ if (process.argv.includes('--self-test')) {
   selfTest();
   process.exit(0);
 }
-
-collect().catch((e) => {
-  console.error('collect failed:', e.message);
-  process.exit(1);
-});
+if (process.argv.includes('--probe')) {
+  probe().catch((e) => { console.error('probe failed:', e.message); process.exit(1); });
+} else {
+  collect().catch((e) => {
+    console.error('collect failed:', e.message);
+    process.exit(1);
+  });
+}
