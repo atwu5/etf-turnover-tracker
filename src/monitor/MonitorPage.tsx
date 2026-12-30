@@ -19,6 +19,7 @@ import {
 } from './domain';
 import { fetchMinuteBars, fetchMonitorSnapshots, type MonitorSnapshot } from './data';
 import { fetchBreadth, type Breadth } from './breadth';
+import { fetchBreadthHistory, type BreadthHistoryFile } from './breadthHistory';
 import { fetchMarketTurnover, type MarketTurnover } from './market';
 import { fetchMarketFlow, flowScale, type FlowDay } from './flow';
 import { SEARCH_CANDIDATES, SEED_INSTRUMENTS, TOP_INDICES, customInstrument, fetchInstrumentMeta } from './presets';
@@ -96,7 +97,7 @@ export default function MonitorPage() {
     typeof Notification !== 'undefined' && Notification.permission === 'granted' ? '已授权' : '未开启',
   );
 
-  /* ---------- 市场概况行（涨跌家数 + 大盘成交额较昨日）：独立 60 秒刷新 ---------- */
+  /* ---------- 市场概况行（涨跌家数 + 近1月每日上涨家数 + 大盘成交额较昨日）：60 秒刷新 ---------- */
   const [breadth, setBreadth] = useState<Breadth | null>(null);
   const [turnover, setTurnover] = useState<MarketTurnover | null>(null);
   useEffect(() => {
@@ -113,6 +114,21 @@ export default function MonitorPage() {
     };
     void tick();
     const timer = window.setInterval(() => void tick(), 60_000);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, []);
+
+  /* ---------- 近 1 月每日涨跌家数（Actions 随股池扫描顺带统计）：5 分钟刷新 ---------- */
+  const [breadthHist, setBreadthHist] = useState<BreadthHistoryFile | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const tick = async () => {
+      try {
+        const f = await fetchBreadthHistory();
+        if (alive) setBreadthHist(f);
+      } catch { /* 失败保留上一次成功值 */ }
+    };
+    void tick();
+    const timer = window.setInterval(() => void tick(), 300_000);
     return () => { alive = false; window.clearInterval(timer); };
   }, []);
 
@@ -770,11 +786,13 @@ export default function MonitorPage() {
         </div>
       </section>
 
-      {/* 市场概况 + 大盘资金：同一行（涨跌合并 / 大盘成交额 / 近 1 月资金流）；前两卡自适应内容宽度，剩余空间全给资金流图 */}
-      <div className="mt-3 grid items-start gap-3 xl:grid-cols-[auto_auto_minmax(0,1fr)]">
-        <article className="rounded-2xl border border-gold-hair/60 bg-ivory-card p-3 shadow-card">
-          <b className="text-[13px] text-ink">全A涨跌家数</b>
-          <span className="ml-1.5 text-[11px] text-ink-muted">沪深京</span>
+      {/* 市场概况 + 每日上涨家数 + 大盘成交额 + 大盘资金：四栏同高平齐（自适应内容宽 + 柱状图弹性 + 资金流弹性） */}
+      <div className="mt-3 grid items-stretch gap-3 xl:grid-cols-[auto_auto_auto_minmax(0,1fr)]">
+        <article className="flex flex-col justify-between rounded-2xl border border-gold-hair/60 bg-ivory-card p-3 shadow-card">
+          <div>
+            <b className="text-[13px] text-ink">全A涨跌家数</b>
+            <span className="ml-1.5 text-[11px] text-ink-muted">沪深京</span>
+          </div>
           <div className="mt-1.5 flex items-end gap-5">
             <div>
               <div className="num text-[22px] font-semibold leading-none text-up">{breadth ? breadth.up : '—'}</div>
@@ -789,9 +807,20 @@ export default function MonitorPage() {
             {breadth ? `平/停牌 ${breadth.flat} 只 · 共 ${breadth.total} 只` : '等待采集…'}
           </div>
         </article>
-        <article className="rounded-2xl border border-gold-hair/60 bg-ivory-card p-3 shadow-card">
-          <b className="text-[13px] text-ink">大盘成交额</b>
-          <span className="ml-1.5 text-[11px] text-ink-muted">沪+深</span>
+        <section className="rounded-2xl border border-gold-hair/60 bg-ivory-card p-3 shadow-card">
+          <div className="flex items-baseline justify-between gap-2">
+            <b className="whitespace-nowrap text-[13px] text-ink">每日上涨家数</b>
+            <span className="whitespace-nowrap text-[11px] text-ink-muted">近1月 · 22交易日</span>
+          </div>
+          {breadthHist ? <BreadthHistChart days={breadthHist.days} /> : (
+            <p className="flex h-[86px] items-center justify-center text-xs text-ink-muted">等待首次采集（股池扫描顺带统计）</p>
+          )}
+        </section>
+        <article className="flex flex-col justify-between rounded-2xl border border-gold-hair/60 bg-ivory-card p-3 shadow-card">
+          <div>
+            <b className="text-[13px] text-ink">大盘成交额</b>
+            <span className="ml-1.5 text-[11px] text-ink-muted">沪+深</span>
+          </div>
           <div className="num mt-1.5 text-[22px] font-semibold leading-none text-ink">
             {turnover ? (turnover.todayYi >= 10000 ? `${(turnover.todayYi / 10000).toFixed(2)}万亿` : `${turnover.todayYi.toFixed(0)}亿`) : '—'}
           </div>
@@ -1355,6 +1384,53 @@ function FlowChart({ days }: { days: FlowDay[] }) {
           主力净流入 {hovered.mainNetYi === null ? '—' : `${hovered.mainNetYi >= 0 ? '+' : ''}${fmtYi(hovered.mainNetYi)} 亿`}
         </div>
       )}
+    </div>
+  );
+}
+
+/** 近1月每日上涨家数柱状图（红=上涨家数为主，悬停看当日明细；与 FlowChart 同风格） */
+function BreadthHistChart({ days }: { days: { date: string; up: number; down: number; flat: number }[] }) {
+  const [hover, setHover] = useState<number | null>(null);
+  const recent = days.slice(-22);
+  if (recent.length === 0) return null;
+  const max = Math.max(...recent.map((d) => Math.max(d.up, d.down)), 1);
+  const n = recent.length;
+  const W = 1000;
+  const gap = n > 12 ? 5 : 8;
+  const bw = (W - (n + 1) * gap) / n;
+  const H = 86;
+  const hovered = hover !== null ? recent[hover] : null;
+  const fmtDate = (d: string) => `${d.slice(4, 6)}-${d.slice(6, 8)}`;
+  // 多数日上涨（up>down）画红柱，多数日下跌画绿柱，一眼看多空分布
+  return (
+    <div className="relative mt-1.5" onMouseLeave={() => setHover(null)}>
+      <svg viewBox={`0 0 ${W} ${H}`} className="h-[86px] w-full" preserveAspectRatio="none">
+        {/* 半高参考线：涨跌各半的分界 */}
+        <line x1={0} x2={W} y1={H / 2} y2={H / 2} stroke="#e8dfc9" strokeWidth="1" strokeDasharray="4 4" />
+        {recent.map((d, i) => {
+          const x = gap + i * (bw + gap);
+          const majorityUp = d.up >= d.down;
+          const value = d.up;
+          const h = Math.max(2, (value / max) * (H - 4));
+          return (
+            <rect
+              key={d.date} x={x} y={H - h} width={bw} height={h} rx={2}
+              fill={majorityUp ? '#b3403a' : '#1f7a58'}
+              opacity={hover === null || hover === i ? 1 : 0.35}
+              onMouseEnter={() => setHover(i)}
+            >
+              <title>{`${fmtDate(d.date)} 上涨 ${d.up} · 下跌 ${d.down} · 平 ${d.flat}`}</title>
+            </rect>
+          );
+        })}
+      </svg>
+      <div className="num mt-0.5 flex justify-between text-[9px] leading-none text-ink-muted">
+        <span>{fmtDate(recent[0].date)}</span>
+        <span className={hovered ? 'text-gold-deep' : ''}>
+          {hovered ? `${fmtDate(hovered.date)} 涨 ${hovered.up} / 跌 ${hovered.down}` : '柱高=当日上涨家数 · 悬停看明细'}
+        </span>
+        <span>{fmtDate(recent[recent.length - 1].date)}</span>
+      </div>
     </div>
   );
 }

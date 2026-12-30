@@ -37,6 +37,7 @@ jobs:
         id: commit
         run: |
           git add public/data/risk-pool.json
+          if [ -f public/data/breadth-history.json ]; then git add public/data/breadth-history.json; fi
           if git diff --cached --quiet; then
             echo "no change, skip commit"
             echo "committed=false" >> "$GITHUB_OUTPUT"

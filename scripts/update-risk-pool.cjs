@@ -27,7 +27,7 @@ const https = require('node:https');
 const OUT = path.join(__dirname, '..', 'public', 'data', 'risk-pool.json');
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36';
 const UT = 'b2884a393a59ad64002292a3e90d46a5';
-const LMT = 12; // 近 10 根窗口 + 2 日前收盘，多拉防停牌断档
+const LMT = 24; // 近 10 根窗口 + 2 日前收盘锚；余量顺带统计近 22 个交易日每日涨跌家数（零额外请求）
 const AMPLITUDE_WINDOW = 10;
 const DROP_WINDOW = 2;
 const AMPLITUDE_PCT = 40;
@@ -241,6 +241,22 @@ async function negotiateKlineSources(samples) {
   return usable;
 }
 
+/**
+ * 逐日涨跌家数统计（纯函数）：bars 为单只股升序日 K，逐日对比 close[i] vs close[i-1]；
+ * 全部评估股汇入 Map<date,{up,down,flat}>。
+ */
+function noteBars(bars, dayStats) {
+  for (let i = 1; i < bars.length; i++) {
+    const d = bars[i].date;
+    const prev = bars[i - 1].close;
+    if (!/^\d{8}$/.test(d) || !(prev > 0)) continue;
+    const s = dayStats.get(d) ?? { up: 0, down: 0, flat: 0 };
+    const c = bars[i].close;
+    if (c > prev) s.up++; else if (c < prev) s.down++; else s.flat++;
+    dayStats.set(d, s);
+  }
+}
+
 /* ---------------- 判定口径（纯函数） ---------------- */
 
 /**
@@ -301,6 +317,7 @@ async function collect() {
   const failed = [];
   const hits = [];
   const dateSamples = [];
+  const dayStats = new Map(); // date -> {up,down,flat}（近1月每日涨跌家数，零额外请求顺带统计）
   let evaluated = 0;
   const srcCount = { sina: 0, tx: 0, em: 0 };
   let consecFails = 0;
@@ -325,6 +342,7 @@ async function collect() {
     evaluated++;
     srcCount[usedSrc] = (srcCount[usedSrc] ?? 0) + 1;
     if (dateSamples.length < 30) dateSamples.push(bars[bars.length - 1].date);
+    noteBars(bars, dayStats);
     const ev = evalStock(bars);
     if (ev && ev.hit) {
       const fresh = byCode.get(s.code) ?? s;
@@ -355,6 +373,33 @@ async function collect() {
   const freq = new Map();
   for (const d of dateSamples) freq.set(d, (freq.get(d) ?? 0) + 1);
   const dataDate = [...freq.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+
+  /* ④ 近1月每日涨跌家数：日 K 收盘对比 + 盘中今日（名单 pctToday 实时累计），零额外请求 */
+  const histDays = [...dayStats.entries()]
+    .filter(([d]) => /^\d{8}$/.test(d))
+    .sort((a, b) => (a[0] < b[0] ? -1 : 1))
+    .map(([date, s]) => ({ date, up: s.up, down: s.down, flat: s.flat }));
+  const todayDate = shanghaiNow().slice(0, 10).replace(/-/g, '');
+  const hasTodayBar = histDays.some((d) => d.date === todayDate);
+  if (!hasTodayBar) {
+    // 盘中（今日日 K 未出）：用名单涨跌幅实时累计作今日条（新股上市首日无昨收对比，自然不计入历史日）
+    const rt = { date: todayDate, up: 0, down: 0, flat: 0 };
+    for (const s of stocks) {
+      const p = s.pctToday;
+      if (p === null || p === undefined) continue;
+      if (p > 0) rt.up++; else if (p < 0) rt.down++; else rt.flat++;
+    }
+    if (rt.up + rt.down + rt.flat > 100) histDays.push(rt);
+  }
+  const histOut = {
+    generatedAt: shanghaiNow(),
+    desc: '近22个交易日每日上涨/下跌/平盘家数；历史日由全A日K收盘对比统计（评估股约5030只，剔ST），今日条为名单涨跌幅实时累计（盘中为截至当前）',
+    universe: { evaluated, listTotal: stocks.length },
+    days: histDays.slice(-22),
+  };
+  const HIST_OUT = path.join(__dirname, '..', 'public', 'data', 'breadth-history.json');
+  fs.writeFileSync(HIST_OUT, JSON.stringify(histOut) + '\n');
+  console.log('written', HIST_OUT, 'days:', histOut.days.length, 'last:', JSON.stringify(histOut.days.at(-1)));
 
   const out = {
     generatedAt: shanghaiNow(),
@@ -435,6 +480,19 @@ function selfTest() {
 
   // 用例 4：ST 过滤
   console.assert(isStName('ST易联众') && isStName('*ST中润') && isStName('退市博天') && !isStName('贵州茅台'), 'case4: ST filter');
+
+  // 用例 5：逐日涨跌家数统计（日期需 8 位，否则被口径过滤）
+  const ds = new Map();
+  noteBars([
+    { date: '20260101', open: 10, close: 10, high: 10, low: 10 },
+    { date: '20260102', open: 11, close: 11, high: 11, low: 11 },
+    { date: '20260103', open: 10, close: 10, high: 10, low: 10 },
+    { date: '20260104', open: 10, close: 10, high: 10, low: 10 },
+  ], ds);
+  console.assert(ds.get('20260102').up === 1 && ds.get('20260103').down === 1 && ds.get('20260104').flat === 1, 'case5: day stats up/down/flat');
+  // 非 8 位日期被跳过
+  noteBars([{ date: '20260104', open: 1, close: 1, high: 1, low: 1 }, { date: 'bad', open: 2, close: 2, high: 2, low: 2 }], ds);
+  console.assert(!ds.has('bad'), 'case5b: bad date skipped');
 
   console.log('self-test passed');
 }
