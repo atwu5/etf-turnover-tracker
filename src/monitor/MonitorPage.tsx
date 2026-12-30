@@ -1427,8 +1427,9 @@ function PoolSection(p: PoolSectionProps) {
         </p>
       ) : (
         <div className="grid gap-0 lg:grid-cols-[minmax(0,1fr)_330px]">
-          {/* 左：池内个股表（与右侧记录栏同高 900px；默认整屏展示，鼠标移入才出现滚动条） */}
-          <div className="alerts-scroll h-[900px] overflow-hidden hover:overflow-auto lg:border-r border-gold-hair/40">
+          {/* 左：池内个股表 —— 高度基准：12 行内容 + 吸附表头（行高不足时撑到 12 行，超出悬停滚动）。
+              记录栏用同款 max-h 跟随，两栏平齐不依赖固定像素 */}
+          <div className="alerts-scroll h-[819px] overflow-hidden hover:overflow-auto lg:border-r border-gold-hair/40">
             <table className="w-full whitespace-nowrap text-[13px]">
               <thead className="sticky top-0 z-10 bg-[#faf7f0] shadow-[inset_0_-1px_0_#f0e9dc]">
                 <tr className="text-right text-xs text-ink-muted">
@@ -1481,8 +1482,8 @@ function PoolSection(p: PoolSectionProps) {
             </table>
           </div>
 
-          {/* 右：当日监测记录（与左侧池表同高 900px；约 12 条，鼠标移入才滚动） */}
-          <div className="flex h-[900px] min-h-0 flex-col bg-[#fcfaf5]">
+          {/* 右：当日监测记录 —— 高度跟随左列表格（同基准），内容不足即止，超出悬停滚动 */}
+          <div className="flex h-[819px] min-h-0 flex-col bg-[#fcfaf5]">
             <div className="flex items-center justify-between border-b border-gold-hair/40 px-4 py-2.5">
               <b className="text-[13px] text-ink">监测记录</b>
               <span className="flex items-center gap-2">
