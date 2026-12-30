@@ -1427,11 +1427,11 @@ function PoolSection(p: PoolSectionProps) {
         </p>
       ) : (
         <div className="grid gap-0 lg:grid-cols-[minmax(0,1fr)_330px]">
-          {/* 左：池内个股表（实时价格列） */}
-          <div className="overflow-x-auto lg:border-r border-gold-hair/40">
+          {/* 左：池内个股表（固定约 10 只高度，超出滚动，表头吸附） */}
+          <div className="alerts-scroll h-[565px] overflow-auto lg:border-r border-gold-hair/40">
             <table className="w-full whitespace-nowrap text-[13px]">
-              <thead>
-                <tr className="bg-[#faf7f0] text-right text-xs text-ink-muted">
+              <thead className="sticky top-0 z-10 bg-[#faf7f0] shadow-[inset_0_-1px_0_#f0e9dc]">
+                <tr className="text-right text-xs text-ink-muted">
                   <th className="px-4 py-2.5 text-left font-normal">股票</th>
                   <th className="px-3 py-2.5 font-normal">最新价</th>
                   <th className="px-3 py-2.5 font-normal">今日涨跌</th>
@@ -1481,7 +1481,7 @@ function PoolSection(p: PoolSectionProps) {
             </table>
           </div>
 
-          {/* 右：当日监测记录（同一交易日一股只记一次） */}
+          {/* 右：当日监测记录（与左侧池表同高，随左列高度自动撑满） */}
           <div className="flex min-h-0 flex-col bg-[#fcfaf5]">
             <div className="flex items-center justify-between border-b border-gold-hair/40 px-4 py-2.5">
               <b className="text-[13px] text-ink">监测记录</b>
@@ -1490,7 +1490,7 @@ function PoolSection(p: PoolSectionProps) {
                 <button onClick={p.onClearRecords} className="text-xs text-ink-muted hover:text-up">清空</button>
               </span>
             </div>
-            <div className="alerts-scroll max-h-[420px] min-h-0 flex-1 overflow-y-auto px-4">
+            <div className="alerts-scroll min-h-0 flex-1 overflow-y-auto px-4">
               {(() => {
                 const date = p.riskDataDate;
                 const todays = date !== null ? p.riskHits.filter((r) => r.date === date) : [];
