@@ -44,8 +44,20 @@ jobs:
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git commit -m "chore: 高波急跌股池快照 $(date -u +%FT%TZ)"
-            git push
-            echo "committed=true" >> "$GITHUB_OUTPUT"
+            # 与指数快照 workflow（每 5 分钟提交）存在并发竞争：推送前 rebase 到最新 main
+            # （两边动的文件不相交，rebase 必然干净；冲突时放弃本轮，不覆盖指数数据）
+            pushed=false
+            for i in 1 2 3 4 5; do
+              if git pull --rebase origin main && git push; then pushed=true; break; fi
+              echo "[retry $i] push rejected (concurrent data commit), rebasing and retrying"
+              sleep 15
+            done
+            if [ "$pushed" = "true" ]; then
+              echo "committed=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "::error::risk-pool push failed after 5 retries (main moved too fast)"
+              exit 1
+            fi
           fi
 
   # GITHUB_TOKEN 的 push 不触发 Deploy workflow，有新数据时在本 workflow 内直接部署 Pages
