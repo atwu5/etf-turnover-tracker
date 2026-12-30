@@ -1356,15 +1356,15 @@ function FlowChart({ days }: { days: FlowDay[] }) {
             return (
               <div
                 key={d.date}
-                className="absolute inset-y-0 flex cursor-default items-center justify-center transition-opacity"
+                className="absolute inset-y-0 flex cursor-default items-center justify-center overflow-visible transition-opacity"
                 style={{ left: `${(x / W) * 100}%`, width: `${(bw / W) * 100}%`, opacity: hover === null || hover === i ? 1 : 0.35 }}
                 onMouseEnter={() => setHover(i)}
                 title={v === null ? `${d.date} 主力净流入 —` : `${d.date} 主力净流入 ${v >= 0 ? '+' : ''}${fmtYi(v)} 亿`}
               >
                 {v === null ? (
-                  <span className="num text-[10px] leading-none text-ink-muted">—</span>
+                  <span className="num text-[8px] leading-none text-ink-muted">—</span>
                 ) : (
-                  <span className={`num text-[9px] font-semibold leading-none ${v >= 0 ? 'text-up' : 'text-down'}`}>
+                  <span className={`num whitespace-nowrap text-[8px] font-medium leading-none tracking-tight ${v >= 0 ? 'text-up' : 'text-down'}`}>
                     {v >= 0 ? '+' : '−'}{Math.abs(v) >= 100 ? Math.round(Math.abs(v)) : parseFloat(Math.abs(v).toFixed(1))}
                   </span>
                 )}
