@@ -1427,8 +1427,8 @@ function PoolSection(p: PoolSectionProps) {
         </p>
       ) : (
         <div className="grid gap-0 lg:grid-cols-[minmax(0,1fr)_330px]">
-          {/* 左：池内个股表（固定约 10 只高度，超出滚动，表头吸附） */}
-          <div className="alerts-scroll h-[565px] overflow-auto lg:border-r border-gold-hair/40">
+          {/* 左：池内个股表（与右侧记录栏同高 900px；默认整屏展示，鼠标移入才出现滚动条） */}
+          <div className="alerts-scroll h-[900px] overflow-hidden hover:overflow-auto lg:border-r border-gold-hair/40">
             <table className="w-full whitespace-nowrap text-[13px]">
               <thead className="sticky top-0 z-10 bg-[#faf7f0] shadow-[inset_0_-1px_0_#f0e9dc]">
                 <tr className="text-right text-xs text-ink-muted">
@@ -1481,16 +1481,16 @@ function PoolSection(p: PoolSectionProps) {
             </table>
           </div>
 
-          {/* 右：当日监测记录（与左侧池表同高，随左列高度自动撑满） */}
-          <div className="flex min-h-0 flex-col bg-[#fcfaf5]">
+          {/* 右：当日监测记录（与左侧池表同高 900px；约 12 条，鼠标移入才滚动） */}
+          <div className="flex h-[900px] min-h-0 flex-col bg-[#fcfaf5]">
             <div className="flex items-center justify-between border-b border-gold-hair/40 px-4 py-2.5">
               <b className="text-[13px] text-ink">监测记录</b>
               <span className="flex items-center gap-2">
-                <span className="text-[11px] text-ink-muted">当日一股一条</span>
+                <span className="text-[11px] text-ink-muted">当日一股一条 · 悬停滚动</span>
                 <button onClick={p.onClearRecords} className="text-xs text-ink-muted hover:text-up">清空</button>
               </span>
             </div>
-            <div className="alerts-scroll min-h-0 flex-1 overflow-y-auto px-4">
+            <div className="alerts-scroll min-h-0 flex-1 overflow-hidden px-4 hover:overflow-y-auto">
               {(() => {
                 const date = p.riskDataDate;
                 const todays = date !== null ? p.riskHits.filter((r) => r.date === date) : [];
@@ -1518,7 +1518,7 @@ function PoolSection(p: PoolSectionProps) {
         </div>
       )}
       <footer className="border-t border-[#f0e9dc] px-4 py-2.5 text-xs text-ink-muted">
-        口径：振幅 = 近10个交易日区间最高价/区间最低价 − 1；跌幅 = 1 − 最新收盘/2个交易日前收盘（均前复权，剔除ST/*ST/退市整理股）。盘中扫描时「最新收盘」为上一交易日，当日新跌不会在盘中提前入选，收盘后下一轮快照覆盖。
+        口径：振幅 = 近10个交易日区间最高价/区间最低价 − 1；跌幅 = 1 − 最新收盘/2个交易日前收盘（均前复权，剔除ST/*ST/退市整理股）。盘中扫描时「最新收盘」为上一交易日，当日新跌不会在盘中提前入选，收盘后下一轮快照覆盖。池表与监测记录同高（约12行），鼠标移入列表区域即可上下滚动。
       </footer>
     </section>
   );
