@@ -1,0 +1,82 @@
+name: Risk pool watchdog
+
+# 看门狗：GitHub schedule 高负载时段会大幅延迟/丢槽（实测 12-30/12-31 连续两天），
+# 本 workflow 高频自检「股池数据是否过时」，过时才真正触发采集，未过时零成本退出。
+#
+# 判定逻辑（纯时间戳，不联网拉数据）：
+# - risk-pool.json 的 generatedAt 距今超过 45 分钟（略大于 30 分钟采集间隔）→ 视为过时
+# - 非交易采集窗口（工作日 8:00–15:05 北京 = 0:00–7:05 UTC）内不触发，避免无意义补跑
+#   注意：本 cron 填北京时间（仓库实践：不再用 UTC 心算），GitHub 对该字段按所选 tz 解释
+#
+# 触发采集用 workflow_dispatch（repository-extended GITHUB_TOKEN 可用，无需外部 token）。
+on:
+  schedule:
+    - cron: '*/15 0-7 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: risk-pool-watchdog
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      dispatched: ${{ steps.check.outputs.dispatched }}
+      reason: ${{ steps.check.outputs.reason }}
+    steps:
+      - name: Check data freshness and dispatch if stale
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          NOW_UTC=$(date -u +%s)
+          # 北京时间工作日 0:00–7:05 UTC 为采集窗口（8:00–15:05 CST）；窗口外只记录不触发
+          HOUR_UTC=$(date -u +%H)
+          DOW_UTC=$(date -u +%u)   # 1=Mon ... 7=Sun
+          if [ "$DOW_UTC" -ge 6 ] || [ "$HOUR_UTC" -ge 8 ]; then
+            echo "dispatched=false" >> "$GITHUB_OUTPUT"
+            echo "reason=outside-trading-window" >> "$GITHUB_OUTPUT"
+            echo "[watchdog] outside trading window (UTC hour=$HOUR_UTC dow=$DOW_UTC), skip"
+            exit 0
+          fi
+
+          RAW=$(curl -fsSL --max-time 20 \
+            "https://atwu5.github.io/etf-turnover-tracker/data/risk-pool.json?t=$(date +%s)" || echo "")
+          if [ -z "$RAW" ]; then
+            echo "[watchdog] fetch failed (pages not ready?), dispatch to be safe"
+          else
+            GEN=$(printf '%s' "$RAW" | node -e "
+              let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
+                try{const j=JSON.parse(s);console.log(j.generatedAt||'');}
+                catch{console.log('');}
+              });")
+            if [ -n "$GEN" ]; then
+              GEN_UTC=$(node -e "
+                const g='$GEN';
+                // generatedAt 为北京时间 yyyy-MM-dd HH:mm:ss → UTC epoch
+                const m=g.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})$/);
+                if(!m){console.log(0);process.exit(0);}
+                console.log(Date.UTC(+m[1],+m[2]-1,+m[3],+m[4]-8,+m[5],+m[6])/1000);
+              ")
+              AGE=$(( NOW_UTC - GEN_UTC ))
+              echo "[watchdog] generatedAt=$GEN age=${AGE}s"
+              if [ "$AGE" -lt 2700 ]; then
+                echo "dispatched=false" >> "$GITHUB_OUTPUT"
+                echo "reason=fresh(age=${AGE}s)" >> "$GITHUB_OUTPUT"
+                echo "[watchdog] data fresh, skip"
+                exit 0
+              fi
+            fi
+          fi
+
+          echo "[watchdog] data stale or unreadable → dispatch update-risk-pool"
+          gh workflow run update-risk-pool.yml --repo atwu5/etf-turnover-tracker --ref main
+          echo "dispatched=true" >> "$GITHUB_OUTPUT"
+          echo "reason=stale-or-missing" >> "$GITHUB_OUTPUT"
